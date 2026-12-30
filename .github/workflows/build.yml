@@ -70,12 +70,14 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" GlideVoice-1.4.0-arm64.apk --clobber
           else
+            NOTES="$(printf '%s\n' \
+              '- Always reopens in Alphabets mode (resets ?123 / symbols / emoji on hide, finish, and reopen)' \
+              '- Voice ASR switched to English (en-ru-uk) and Tamil (ta-te-kn-ml) only — long-press Spacebar toggles English/தமிழ்' \
+              '- Tall keyboard height set as the new default' \
+              '- Start-of-typing suggestion strip shows quick Emoji and toast-free Clipboard paste icons (automatically switches to suggestions/next-word predictions once typing starts)' \
+              '- Gboard-inspired spatial & kinematic engine: 2D Gaussian probability clouds per key, on-device personalized touch-offset adaptation, velocity & curvature-weighted glide decoding, bigram language-model context fusion, and smooth Catmull-Rom cubic Bezier glide trails')"
             gh release create "$TAG" GlideVoice-1.4.0-arm64.apk \
               --title "GlideVoice v1.4.0 (English + Tamil ASR, Alpha Reset, Tall Default & Gboard Spatial/Kinematic Engine)" \
-              --notes "- Always reopens in Alphabets mode (resets ?123 / symbols / emoji on hide, finish, and reopen)
-- Voice ASR switched to English (en-ru-uk) and Tamil (ta-te-kn-ml) only — long-press Spacebar toggles English/தமிழ்
-- Tall keyboard height set as the new default
-- Start-of-typing suggestion strip shows quick Emoji and toast-free Clipboard paste icons (automatically switches to suggestions/next-word predictions once typing starts)
-- Gboard-inspired spatial & kinematic engine: 2D Gaussian probability clouds per key, on-device personalized touch-offset adaptation, velocity & curvature-weighted glide decoding, bigram language-model context fusion, and smooth Catmull-Rom cubic Bezier glide trails" \
+              --notes "$NOTES" \
               --latest
           fi
