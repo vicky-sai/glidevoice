@@ -32,6 +32,7 @@ class GlideDecoder {
         private set
 
     private var words: Array<String> = emptyArray()
+    private var wordRank: HashMap<String, Int> = HashMap(25000)
     private var entries: Array<WordEntry> = emptyArray()
     private var buckets: Array<IntArray> = emptyArray()
     private var rawWords: ArrayList<Pair<String, Long>> = ArrayList()
@@ -96,6 +97,11 @@ class GlideDecoder {
         }
         rawWords = list
         words = Array(list.size) { list[it].first }
+        val ranks = HashMap<String, Int>(list.size * 4 / 3 + 16)
+        for (i in list.indices) {
+            ranks[list[i].first] = i
+        }
+        wordRank = ranks
         rebuildIndex()
         isLoaded = true
     }
@@ -165,13 +171,19 @@ class GlideDecoder {
         buckets = Array(26 * 26) { tmpBuckets[it].toIntArray() }
     }
 
+    fun isKnownWord(word: String): Boolean {
+        if (!isLoaded || word.isEmpty()) return true
+        return wordRank.containsKey(word.lowercase())
+    }
+
     /**
-     * Suggest top prefix completions for tap typing.
+     * Suggest top prefix completions (plus 1-edit spell-check corrections when mistyped).
+     * Pair second boolean indicates whether the first suggestion is a spell correction.
      */
-    fun suggestPrefix(prefix: String, limit: Int = 3): List<String> {
-        if (!isLoaded || prefix.isEmpty()) return emptyList()
+    fun suggestForTyping(prefix: String, spellCheck: Boolean, limit: Int = 3): Pair<List<String>, Boolean> {
+        if (!isLoaded || prefix.isEmpty()) return emptyList<String>() to false
         val p = prefix.lowercase()
-        val out = ArrayList<String>(limit)
+        val prefixes = ArrayList<String>(limit)
         var exact: String? = null
         for (w in words) {
             if (w == p) {
@@ -179,14 +191,121 @@ class GlideDecoder {
                 continue
             }
             if (w.startsWith(p)) {
-                out.add(w)
-                if (out.size >= limit) break
+                prefixes.add(w)
+                if (prefixes.size >= limit) break
             }
         }
-        if (exact != null && out.size < limit) {
-            out.add(0, exact)
+        if (exact != null && prefixes.size < limit) {
+            prefixes.add(0, exact)
         }
-        return if (out.size > limit) out.subList(0, limit) else out
+
+        if (spellCheck && p.length >= 2 && exact == null) {
+            val corrections = findEdit1Candidates(p, limit)
+            if (corrections.isNotEmpty() && (prefixes.isEmpty() || p.length >= 3)) {
+                val merged = ArrayList<String>(limit)
+                merged.add(corrections[0])
+                for (c in prefixes) {
+                    if (merged.size >= limit) break
+                    if (c !in merged) merged.add(c)
+                }
+                for (c in corrections) {
+                    if (merged.size >= limit) break
+                    if (c !in merged) merged.add(c)
+                }
+                return merged to true
+            }
+        }
+        val out = if (prefixes.size > limit) prefixes.subList(0, limit) else prefixes
+        return out to false
+    }
+
+    /**
+     * Return a high-confidence 1-edit auto-correction for a mistyped word, preserving case,
+     * or null if the word is known or no confident correction exists.
+     */
+    fun autoCorrect(word: String): String? {
+        if (!isLoaded || word.length < 2) return null
+        if (!word.all { it in 'a'..'z' || it in 'A'..'Z' }) return null
+        val lower = word.lowercase()
+        if (wordRank.containsKey(lower)) return null
+
+        val best = findEdit1Candidates(lower, 1).firstOrNull() ?: return null
+        val rank = wordRank[best] ?: return null
+        // Only auto-correct into reasonably common words (avoid mangling rare names/slang)
+        if (rank > 15000) return null
+        return when {
+            word.all { it.isUpperCase() } -> best.uppercase()
+            word[0].isUpperCase() -> best.replaceFirstChar { it.uppercaseChar() }
+            else -> best
+        }
+    }
+
+    private fun findEdit1Candidates(word: String, limit: Int): List<String> {
+        // Scored by (frequency rank - small bonus for keyboard-adjacent substitution or swap)
+        val scored = HashMap<String, Float>()
+        fun consider(cand: String, bonus: Float) {
+            val rank = wordRank[cand] ?: return
+            val score = rank.toFloat() - bonus
+            val prev = scored[cand]
+            if (prev == null || score < prev) {
+                scored[cand] = score
+            }
+        }
+
+        val len = word.length
+        val sb = StringBuilder(len + 1)
+
+        // 1. Adjacent transpositions (e.g. "teh" -> "the", "wrold" -> "world")
+        for (i in 0 until len - 1) {
+            if (word[i] == word[i + 1]) continue
+            sb.setLength(0)
+            sb.append(word)
+            val tmp = sb[i]
+            sb.setCharAt(i, sb[i + 1])
+            sb.setCharAt(i + 1, tmp)
+            consider(sb.toString(), 600f)
+        }
+
+        // 2. Single substitutions (extra bonus if replacement key is adjacent on QWERTY)
+        for (i in 0 until len) {
+            val origIdx = word[i] - 'a'
+            sb.setLength(0)
+            sb.append(word)
+            for (c in 'a'..'z') {
+                if (c == word[i]) continue
+                sb.setCharAt(i, c)
+                var bonus = 0f
+                if (origIdx in 0..25) {
+                    val ci = c - 'a'
+                    val d = hypot((keyX[origIdx] - keyX[ci]).toDouble(), (keyY[origIdx] - keyY[ci]).toDouble())
+                    if (d < 0.16) bonus = 800f
+                }
+                consider(sb.toString(), bonus)
+            }
+        }
+
+        // 3. Single deletions (e.g. "helllo" -> "hello")
+        if (len >= 3) {
+            for (i in 0 until len) {
+                sb.setLength(0)
+                sb.append(word, 0, i).append(word, i + 1, len)
+                consider(sb.toString(), 250f)
+            }
+        }
+
+        // 4. Single insertions (e.g. "hllo" -> "hello")
+        for (i in 0..len) {
+            for (c in 'a'..'z') {
+                sb.setLength(0)
+                sb.append(word, 0, i).append(c).append(word, i, len)
+                consider(sb.toString(), 150f)
+            }
+        }
+
+        return scored.entries
+            .sortedBy { it.value }
+            .take(limit)
+            .map { it.key }
     }
 
     /**

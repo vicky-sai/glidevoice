@@ -48,6 +48,7 @@ class KeyboardView @JvmOverloads constructor(
         fun onGlideStart()
         fun onGlideFinished(points: FloatArray, width: Float, height: Float)
         fun onShiftChanged(state: ShiftState)
+        fun onEmojiClicked()
         fun onAlphaLayoutReady(centers: Map<Char, PointF>, width: Float, height: Float)
     }
 
@@ -71,6 +72,7 @@ class KeyboardView @JvmOverloads constructor(
         const val CODE_MODE_ALT = -5
         const val CODE_SPACE = 32
         const val CODE_ENTER = -6
+        const val CODE_MODE_EMOJI = -7
         const val CODE_CHAR = 1
 
         private const val LONG_PRESS_MS = 380L
@@ -331,9 +333,9 @@ class KeyboardView @JvmOverloads constructor(
                 })
                 rows.add(listOf(
                     Key("ABC", CODE_MODE_ALPHA, 1.5f, isFn = true),
-                    Key(",", CODE_CHAR, 1.0f, isFn = true),
+                    Key("☺", CODE_MODE_EMOJI, 1.0f, isFn = true),
                     Key(" ", CODE_SPACE, 4.9f, isFn = false),
-                    Key(".", CODE_CHAR, 1.0f, isFn = true),
+                    Key(".", CODE_CHAR, 1.0f, isFn = true, longPressItems = arrayOf(".", ",", "?", "!")),
                     Key(actionLabel, CODE_ENTER, 1.6f, isFn = true)
                 ))
             }
@@ -479,6 +481,7 @@ class KeyboardView @JvmOverloads constructor(
                 when (k.code) {
                     CODE_SHIFT -> drawShiftIcon(canvas, cx, cy, shiftState)
                     CODE_BACKSPACE -> drawBackspaceIcon(canvas, cx, cy)
+                    CODE_MODE_EMOJI -> drawEmojiIcon(canvas, cx, cy)
                     CODE_SPACE -> {
                         labelPaint.textSize = sp(12f)
                         labelPaint.color = colorHint
@@ -665,6 +668,21 @@ class KeyboardView @JvmOverloads constructor(
         val xc = cx + dp(2.4f)
         canvas.drawLine(xc - xSize, cy - xSize, xc + xSize, cy + xSize, iconPaint)
         canvas.drawLine(xc + xSize, cy - xSize, xc - xSize, cy + xSize, iconPaint)
+    }
+
+    private fun drawEmojiIcon(canvas: Canvas, cx: Float, cy: Float) {
+        val r = dp(9.5f)
+        iconPaint.color = colorText
+        iconPaint.style = Paint.Style.STROKE
+        canvas.drawCircle(cx, cy, r, iconPaint)
+        // Eyes
+        iconPaint.style = Paint.Style.FILL
+        canvas.drawCircle(cx - r * 0.34f, cy - r * 0.18f, dp(1.25f), iconPaint)
+        canvas.drawCircle(cx + r * 0.34f, cy - r * 0.18f, dp(1.25f), iconPaint)
+        // Gentle smile arc
+        iconPaint.style = Paint.Style.STROKE
+        val smileRect = RectF(cx - r * 0.48f, cy - r * 0.18f, cx + r * 0.48f, cy + r * 0.56f)
+        canvas.drawArc(smileRect, 15f, 150f, false, iconPaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -896,9 +914,10 @@ class KeyboardView @JvmOverloads constructor(
                 layoutKeys(width, height)
             }
             CODE_MODE_ALPHA -> {
-                mode = Mode.ALPHA
-                buildRows()
-                layoutKeys(width, height)
+                switchToAlpha()
+            }
+            CODE_MODE_EMOJI -> {
+                listener?.onEmojiClicked()
             }
             CODE_SPACE -> listener?.onSpace()
             CODE_ENTER -> listener?.onEnter()
@@ -917,6 +936,13 @@ class KeyboardView @JvmOverloads constructor(
                 }
             }
         }
+    }
+
+    fun switchToAlpha() {
+        mode = Mode.ALPHA
+        buildRows()
+        layoutKeys(width, height)
+        invalidate()
     }
 
     private fun findKey(x: Float, y: Float): Key? {

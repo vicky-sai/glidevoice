@@ -53,25 +53,25 @@ jobs:
       - name: Build Release APK
         run: |
           gradle assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk GlideVoice-1.1.1-arm64.apk
-          ls -lh GlideVoice-1.1.1-arm64.apk
+          cp app/build/outputs/apk/release/app-release.apk GlideVoice-1.2.0-arm64.apk
+          ls -lh GlideVoice-1.2.0-arm64.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GlideVoice-1.1.1-arm64
-          path: GlideVoice-1.1.1-arm64.apk
+          name: GlideVoice-1.2.0-arm64
+          path: GlideVoice-1.2.0-arm64.apk
 
       - name: Publish GitHub Release with direct APK download
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.1.1"
+          TAG="v1.2.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" GlideVoice-1.1.1-arm64.apk --clobber
+            gh release upload "$TAG" GlideVoice-1.2.0-arm64.apk --clobber
           else
-            gh release create "$TAG" GlideVoice-1.1.1-arm64.apk \
-              --title "GlideVoice v1.1.1 (Nav Bar Fix, Android 17, arm64-v8a)" \
-              --notes "Fixes bottom row / spacebar sitting behind the Android 3-button or gesture navigation panel (adds dynamic WindowInsets + OEM screen-bottom clearance spacer and seamless nav bar tinting). Built with AGP 9.5.3, Gradle 9.9.4, Android 17 (API 37), NDK r30 LTS, 16 KB page alignment, Gboard-style pill keys, optional number row, and 100% offline Telegram TinyASR." \
+            gh release create "$TAG" GlideVoice-1.2.0-arm64.apk \
+              --title "GlideVoice v1.2.0 (Auto-Cap, Emoji, Spell Check & Nav Bar Fix)" \
+              --notes "Includes: bulletproof 3-button/gesture navigation bar clearance, reliable auto-capitalize first word (with Settings toggle), Emoji picker button right inside ?123 in place of comma (4 categories, ABC return & backspace), and offline 25k-word spell check & auto-correct (with Settings toggle and 1-tap Backspace undo). Built with AGP 9.5.3, Gradle 9.9.4, Android 17 (API 37), NDK r30 LTS, 16 KB page alignment, and 100% offline Telegram TinyASR." \
               --latest
           fi

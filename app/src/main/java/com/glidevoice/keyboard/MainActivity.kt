@@ -191,8 +191,11 @@ class MainActivity : Activity() {
         settingsCard.addView(makeToggleRow("Haptic feedback", prefs.hapticsEnabled) {
             prefs.hapticsEnabled = it
         })
-        settingsCard.addView(makeToggleRow("Auto-capitalize", prefs.autoCapEnabled) {
+        settingsCard.addView(makeToggleRow("Auto-capitalize first word", prefs.autoCapEnabled) {
             prefs.autoCapEnabled = it
+        })
+        settingsCard.addView(makeToggleRow("Spell check & auto-correct", prefs.spellCheckEnabled) {
+            prefs.spellCheckEnabled = it
         })
         settingsCard.addView(makeToggleRow("Double-space for period", prefs.doubleSpacePeriod) {
             prefs.doubleSpacePeriod = it
@@ -222,7 +225,7 @@ class MainActivity : Activity() {
 
         // Footer
         col.addView(TextView(this).apply {
-            text = "v1.1.1 • 100% Offline • No Internet Permission • TinyASR"
+            text = "v1.2.0 • 100% Offline • No Internet Permission • TinyASR"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(getColor(R.color.text_secondary))

@@ -23,6 +23,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("auto_cap", true)
         set(v) = sp.edit().putBoolean("auto_cap", v).apply()
 
+    var spellCheckEnabled: Boolean
+        get() = sp.getBoolean("spell_check", true)
+        set(v) = sp.edit().putBoolean("spell_check", v).apply()
+
     var doubleSpacePeriod: Boolean
         get() = sp.getBoolean("double_space_period", true)
         set(v) = sp.edit().putBoolean("double_space_period", v).apply()

@@ -39,7 +39,9 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
     private lateinit var asrEngine: TinyAsrEngine
     private val decodeExecutor = Executors.newSingleThreadExecutor()
 
+    private lateinit var keyboardContainer: FrameLayout
     private lateinit var keyboardView: KeyboardView
+    private var emojiPickerView: EmojiPickerView? = null
     private lateinit var normalBar: LinearLayout
     private lateinit var voiceBar: LinearLayout
     private lateinit var suggestionViews: Array<TextView>
@@ -51,11 +53,14 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
     private var lastSpaceTime = 0L
     private var lastGlidedText: String? = null
     private var lastGlidedLength = 0
+    private var lastAutoCorrectedOrig: String? = null
+    private var lastAutoCorrectedInserted: String? = null
     private var isVoiceActive = false
     private var voiceCommittedLen = 0
     private var voiceAddedLeadingSpace = false
     private var currentVoicePartial = ""
     private var isPasswordField = false
+    private var isEmailOrUriField = false
     private var pulseAnimator: ValueAnimator? = null
 
     override fun onCreate() {
@@ -235,9 +240,17 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         }
         this.navSpacerView = navSpacer
 
+        keyboardContainer = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        keyboardContainer.addView(keyboardView)
+
         root.addView(stripContainer)
         root.addView(divider)
-        root.addView(keyboardView)
+        root.addView(keyboardContainer)
         root.addView(navSpacer)
 
         // Guarantee clearance above both 3-button navigation bars and gesture pills (Android 15–17 + OEM skins)
@@ -358,15 +371,37 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
             variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
             variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
             variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        isEmailOrUriField = variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
+            variation == InputType.TYPE_TEXT_VARIATION_URI
 
+        closeEmojiPicker(switchToAlpha = false)
         keyboardView.actionLabel = resolveActionLabel(info)
         lastGlidedText = null
         lastGlidedLength = 0
+        lastAutoCorrectedOrig = null
+        lastAutoCorrectedInserted = null
         styleNavBar()
         imeRootView?.let { r ->
             r.requestApplyInsets()
             r.post { applyFallbackNavClearance(r) }
         }
+        updateAutoShift()
+        updateSuggestionsForCursor()
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (!::keyboardView.isInitialized || isVoiceActive) return
+        // Ensures auto-cap triggers reliably when a message is sent/cleared (cursor jumps to 0)
+        // or when user moves the cursor to the start of a sentence.
         updateAutoShift()
         updateSuggestionsForCursor()
     }
@@ -414,15 +449,22 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         lastGlidedText = null
         lastGlidedLength = 0
+        lastAutoCorrectedOrig = null
+        lastAutoCorrectedInserted = null
 
-        // Smart spacing cleanup when typing punctuation right after a glided space
-        if (ch.length == 1 && ch[0] in charArrayOf('.', ',', '!', '?', ';', ':')) {
-            val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        val before = ic.getTextBeforeCursor(8, 0)?.toString().orEmpty()
+        var out = ch
+        // Smart spacing cleanup + optional auto-correct on sentence punctuation
+        if (out.length == 1 && out[0] in charArrayOf('.', ',', '!', '?', ';', ':')) {
             if (before.endsWith(" ")) {
                 ic.deleteSurroundingText(1, 0)
+            } else {
+                maybeAutoCorrectBeforeDelimiter(ic, out)
             }
+        } else if (out.length == 1 && out[0] in 'a'..'z' && shouldAutoCap(before)) {
+            out = out.uppercase()
         }
-        ic.commitText(ch, 1)
+        ic.commitText(out, 1)
         updateAutoShift()
         updateSuggestionsForCursor()
     }
@@ -433,6 +475,22 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         val selected = ic.getSelectedText(0)
         if (!selected.isNullOrEmpty()) {
             ic.commitText("", 1)
+        } else if (lastAutoCorrectedInserted != null && lastAutoCorrectedOrig != null) {
+            val ins = lastAutoCorrectedInserted!!
+            val orig = lastAutoCorrectedOrig!!
+            val before = ic.getTextBeforeCursor(ins.length, 0)?.toString()
+            if (before == ins) {
+                // Classic Gboard undo: single Backspace reverts auto-corrected word back to original
+                ic.deleteSurroundingText(ins.length, 0)
+                ic.commitText(orig, 1)
+                lastAutoCorrectedOrig = null
+                lastAutoCorrectedInserted = null
+                updateAutoShift()
+                updateSuggestionsForCursor()
+                return
+            } else {
+                deleteOneCodePoint(ic)
+            }
         } else if (lastGlidedLength > 0 && lastGlidedText != null) {
             // Classic pro touch: single Backspace removes entire just-glided word cleanly
             val before = ic.getTextBeforeCursor(lastGlidedLength, 0)?.toString()
@@ -446,6 +504,8 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         }
         lastGlidedText = null
         lastGlidedLength = 0
+        lastAutoCorrectedOrig = null
+        lastAutoCorrectedInserted = null
         updateAutoShift()
         updateSuggestionsForCursor()
     }
@@ -467,6 +527,8 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         lastGlidedText = null
         lastGlidedLength = 0
+        lastAutoCorrectedOrig = null
+        lastAutoCorrectedInserted = null
         val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
         if (before.isEmpty()) return
         var i = before.length
@@ -490,15 +552,40 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
                 ic.deleteSurroundingText(1, 0)
                 ic.commitText(". ", 1)
                 lastSpaceTime = 0L
+                lastAutoCorrectedOrig = null
+                lastAutoCorrectedInserted = null
                 updateAutoShift()
                 updateSuggestionsForCursor()
                 return
             }
         }
+        val corrected = maybeAutoCorrectBeforeDelimiter(ic, " ")
         ic.commitText(" ", 1)
+        if (!corrected) {
+            lastAutoCorrectedOrig = null
+            lastAutoCorrectedInserted = null
+        }
         lastSpaceTime = now
         updateAutoShift()
         updateSuggestionsForCursor()
+    }
+
+    private fun maybeAutoCorrectBeforeDelimiter(
+        ic: android.view.inputmethod.InputConnection,
+        delimiter: String
+    ): Boolean {
+        if (!prefs.spellCheckEnabled || isPasswordField || isEmailOrUriField || !glideDecoder.isLoaded) {
+            return false
+        }
+        val word = getCurrentWordPrefix()
+        if (word.length < 2) return false
+        val fixed = glideDecoder.autoCorrect(word) ?: return false
+        if (fixed == word) return false
+        ic.deleteSurroundingText(word.length, 0)
+        ic.commitText(fixed, 1)
+        lastAutoCorrectedOrig = word
+        lastAutoCorrectedInserted = "$fixed$delimiter"
+        return true
     }
 
     override fun onEnter() {
@@ -574,6 +661,49 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         // Handled visually inside KeyboardView
     }
 
+    override fun onEmojiClicked() {
+        if (isVoiceActive) stopVoiceInput()
+        val targetH = keyboardView.height.takeIf { it > 0 } ?: dp(230f).toInt()
+        var picker = emojiPickerView
+        if (picker == null) {
+            picker = EmojiPickerView(this, object : EmojiPickerView.Listener {
+                override fun onEmojiSelected(emoji: String) {
+                    val ic = currentInputConnection ?: return
+                    ic.commitText(emoji, 1)
+                    lastGlidedText = null
+                    lastGlidedLength = 0
+                    lastAutoCorrectedOrig = null
+                    lastAutoCorrectedInserted = null
+                }
+
+                override fun onBackspace() {
+                    this@GlideVoiceIME.onBackspace()
+                }
+
+                override fun onClose() {
+                    closeEmojiPicker(switchToAlpha = true)
+                }
+            })
+            emojiPickerView = picker
+            keyboardContainer.addView(
+                picker,
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, targetH)
+            )
+        } else {
+            picker.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, targetH)
+        }
+        keyboardView.visibility = View.INVISIBLE
+        picker.visibility = View.VISIBLE
+    }
+
+    private fun closeEmojiPicker(switchToAlpha: Boolean) {
+        emojiPickerView?.visibility = View.GONE
+        if (::keyboardView.isInitialized) {
+            keyboardView.visibility = View.VISIBLE
+            if (switchToAlpha) keyboardView.switchToAlpha()
+        }
+    }
+
     override fun onAlphaLayoutReady(centers: Map<Char, PointF>, width: Float, height: Float) {
         decodeExecutor.execute {
             glideDecoder.updateKeyLayout(centers, width, height)
@@ -633,21 +763,21 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         }
         decodeExecutor.execute {
             if (!glideDecoder.isLoaded) glideDecoder.loadFromAssets(this)
-            val list = glideDecoder.suggestPrefix(prefix, 3)
+            val (list, isCorrection) = glideDecoder.suggestForTyping(prefix, prefs.spellCheckEnabled, 3)
             keyboardView.post {
                 if (getCurrentWordPrefix() == prefix && lastGlidedText == null) {
-                    if (list.isEmpty()) clearSuggestions() else showSuggestions(list)
+                    if (list.isEmpty()) clearSuggestions() else showSuggestions(list, highlightFirst = isCorrection)
                 }
             }
         }
     }
 
-    private fun showSuggestions(items: List<String>) {
+    private fun showSuggestions(items: List<String>, highlightFirst: Boolean = true) {
         if (!::suggestionViews.isInitialized) return
         for (i in suggestionViews.indices) {
             suggestionViews[i].text = items.getOrElse(i) { "" }
             suggestionViews[i].setTextColor(
-                getColor(if (i == 0) R.color.accent else R.color.text_primary)
+                getColor(if (i == 0 && highlightFirst) R.color.accent else R.color.text_primary)
             )
         }
     }
@@ -666,7 +796,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun shouldAutoCap(before: String): Boolean {
-        if (!prefs.autoCapEnabled || isPasswordField) return false
+        if (!prefs.autoCapEnabled || isPasswordField || isEmailOrUriField) return false
         val trimmed = before.trimEnd()
         if (trimmed.isEmpty()) return true
         return trimmed.endsWith(".") || trimmed.endsWith("!") || trimmed.endsWith("?") || before.endsWith("\n")
@@ -675,7 +805,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
     private fun updateAutoShift() {
         if (!::keyboardView.isInitialized || keyboardView.shiftState == KeyboardView.ShiftState.LOCKED) return
         val before = currentInputConnection?.getTextBeforeCursor(8, 0)?.toString().orEmpty()
-        if (prefs.autoCapEnabled && !isPasswordField && shouldAutoCap(before)) {
+        if (prefs.autoCapEnabled && !isPasswordField && !isEmailOrUriField && shouldAutoCap(before)) {
             keyboardView.shiftState = KeyboardView.ShiftState.ON
         } else if (keyboardView.shiftState == KeyboardView.ShiftState.ON && before.isNotEmpty() && !before.last().isWhitespace()) {
             keyboardView.shiftState = KeyboardView.ShiftState.OFF
@@ -710,6 +840,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         lastGlidedText = null
         lastGlidedLength = 0
 
+        closeEmojiPicker(switchToAlpha = true)
         isVoiceActive = true
         normalBar.visibility = View.GONE
         voiceBar.visibility = View.VISIBLE
