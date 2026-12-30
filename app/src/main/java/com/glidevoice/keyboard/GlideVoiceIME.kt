@@ -89,16 +89,33 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
             )
         }
 
-        // Normal suggestion bar
+        // Normal suggestion bar (Gboard-style: subtle Settings gear | 3 suggestions | Mic)
         normalBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8f).toInt(), 0, dp(8f).toInt(), 0)
+            setPadding(dp(6f).toInt(), 0, dp(8f).toInt(), 0)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
+
+        val settingsButton = ImageView(this).apply {
+            setImageResource(R.drawable.ic_settings)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(7f).toInt(), dp(7f).toInt(), dp(7f).toInt(), dp(7f).toInt())
+            setColorFilter(getColor(R.color.text_secondary))
+            contentDescription = "Settings"
+            layoutParams = LinearLayout.LayoutParams(dp(34f).toInt(), dp(34f).toInt()).apply {
+                marginEnd = dp(2f).toInt()
+            }
+            setOnClickListener {
+                startActivity(Intent(this@GlideVoiceIME, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                })
+            }
+        }
+        normalBar.addView(settingsButton)
 
         val chipsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -114,7 +131,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
                 gravity = Gravity.CENTER
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                setPadding(dp(8f).toInt(), dp(6f).toInt(), dp(8f).toInt(), dp(6f).toInt())
+                setPadding(dp(6f).toInt(), dp(6f).toInt(), dp(6f).toInt(), dp(6f).toInt())
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                 setOnClickListener {
                     val chosen = text?.toString().orEmpty()
@@ -136,6 +153,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
                 setColor(getColor(R.color.accent))
             }
             setColorFilter(0xFF0B1117.toInt())
+            contentDescription = "Voice typing"
             layoutParams = LinearLayout.LayoutParams(dp(34f).toInt(), dp(34f).toInt()).apply {
                 marginStart = dp(6f).toInt()
             }
@@ -180,6 +198,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
                 shape = GradientDrawable.OVAL
                 setColor(getColor(R.color.mic_active))
             }
+            contentDescription = "Stop voice typing"
             layoutParams = LinearLayout.LayoutParams(dp(34f).toInt(), dp(34f).toInt()).apply {
                 marginStart = dp(8f).toInt()
             }
@@ -202,6 +221,8 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
             listener = this@GlideVoiceIME
             glideEnabled = prefs.glideEnabled
             hapticsEnabled = prefs.hapticsEnabled
+            numberRowEnabled = prefs.numberRowEnabled
+            spaceLabel = voiceLangDisplayName(prefs.voiceLang)
             heightScale = prefs.heightScale
         }
 
@@ -209,8 +230,24 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         root.addView(divider)
         root.addView(keyboardView)
 
+        // Respect Android 15/16/17 gesture navigation bar height natively
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            root.setOnApplyWindowInsetsListener { v, insets ->
+                val navBottom = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+                v.setPadding(0, 0, 0, navBottom)
+                insets
+            }
+        }
+
         updateDefaultHint()
         return root
+    }
+
+    private fun voiceLangDisplayName(code: String): String = when (code) {
+        "es" -> "Español"
+        "it" -> "Italiano"
+        "pt" -> "Português"
+        else -> "English"
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -219,6 +256,8 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
 
         keyboardView.glideEnabled = prefs.glideEnabled
         keyboardView.hapticsEnabled = prefs.hapticsEnabled
+        keyboardView.numberRowEnabled = prefs.numberRowEnabled
+        keyboardView.spaceLabel = voiceLangDisplayName(prefs.voiceLang)
         keyboardView.heightScale = prefs.heightScale
 
         val inputType = info?.inputType ?: 0

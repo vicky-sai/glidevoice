@@ -1,21 +1,23 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
     namespace = "com.glidevoice.keyboard"
-    compileSdk = 35
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "com.glidevoice.keyboard"
         minSdk = 24
-        targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        targetSdk = 37
+        versionCode = 2
+        versionName = "1.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+            debugSymbolLevel = "NONE"
         }
     }
 
@@ -40,12 +42,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     androidResources {
-        // Keep gzipped model blobs stored uncompressed so unzipping & APK loading stay instant
         noCompress += listOf("gz")
     }
 
@@ -53,9 +50,22 @@ android {
         jniLibs {
             useLegacyPackaging = false
         }
+        resources {
+            excludes += listOf(
+                "META-INF/*.version",
+                "META-INF/{AL2.0,LGPL2.1}",
+                "kotlin-tooling-metadata.json"
+            )
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
 dependencies {
-    // Zero extra UI/runtime bloat — pure Android SDK + Kotlin stdlib
+    // Zero third-party UI/runtime bloat — pure Android SDK + built-in Kotlin
 }

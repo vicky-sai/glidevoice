@@ -10,31 +10,32 @@
 
 ## Features
 
-- **Tap & Glide Typing** — Pure `Canvas`-drawn keyboard (zero Compose/AndroidX bloat; ~69 KB DEX code) with glowing Bézier swipe trails, a geometric 25k-word frequency-ranked glide decoder, prefix suggestions, key popups, haptics, long-press digits/punctuation, spacebar cursor scrubbing, double-space period, and swipe-left Backspace word delete.
-- **Offline Voice Dictation (TinyASR)** — Native Rust/JNI bridge to [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) (v10) with Silero VAD, live streaming partial text, animated waveform, punctuation/capitalization, and a full-context `beam=4` second pass.
-- **Private & Tiny** — Only `RECORD_AUDIO` and `VIBRATE` permissions. **No `INTERNET` permission.** Bundles `en-es-it-pt.tzf` + `silero_vad.onnx` (~35 MB total APK, `arm64-v8a`, 16 KB page-aligned for Android 15/16).
-- **Minimal Setup App** — 1-screen onboarding checklist, live typing/gliding/voice test box, and toggles for glide typing, haptics, auto-cap, double-space period, keyboard height, voice language (`en` / `es` / `it` / `pt`), and voice accuracy (`beam=4` vs greedy).
+- **Gboard-Style Tap & Glide Typing** — Pure `Canvas`-drawn keyboard (zero Compose/AndroidX bloat; ~70 KB DEX code) with soft Material 3 rounded keys, pill-shaped spacebar & action button, glowing Bézier swipe trails, a geometric 25k-word frequency-ranked glide decoder, prefix suggestions, optional **number row**, subtle **Settings gear** in the toolbar, native gesture-bar inset padding, key popups, haptics, long-press digits/punctuation, spacebar cursor scrubbing, double-space period, and swipe-left Backspace word delete.
+- **Offline Voice Dictation (TinyASR)** — Native Rust/JNI bridge to [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) (v10) compiled with **NDK r30 LTS** (`16 KB` page-aligned for Android 15/16/17), Silero VAD, live streaming partial text, animated waveform, punctuation/capitalization, and a full-context `beam=4` second pass.
+- **Private & Tiny** — Only `RECORD_AUDIO` and `VIBRATE` permissions. **No `INTERNET` permission.** Bundles `en-es-it-pt.tzf` + `silero_vad.onnx` + compact WebP icons (~35 MB total APK, `arm64-v8a`, R8 full mode).
+- **Latest Dec 2026 Stable Stack** — AGP `9.5.3` (built-in Kotlin), Gradle `9.9.4`, Android 17 (`compileSdk 37` / `targetSdk 37`), Build-Tools `37.0.0`, NDK r30 LTS (`30.0.16248370`).
+- **Minimal Setup App** — 1-screen onboarding checklist, live typing/gliding/voice test box, and toggles for glide typing, number row, haptics, auto-cap, double-space period, keyboard height, voice language (`en` / `es` / `it` / `pt`), and voice accuracy (`beam=4` vs greedy).
 
 ## Project Structure
 
 ```text
 app/src/main/
 ├── java/com/glidevoice/keyboard/
-│   ├── GlideVoiceIME.kt     # InputMethodService + live dictation bar
-│   ├── KeyboardView.kt      # Pure-Canvas QWERTY + glide trail + popups
+│   ├── GlideVoiceIME.kt     # InputMethodService + Gboard-style toolbar + live dictation
+│   ├── KeyboardView.kt      # Pure-Canvas QWERTY + optional number row + pill keys + glide trail
 │   ├── GlideDecoder.kt      # Geometric 25k-word glide & prefix decoder
 │   ├── TinyAsrEngine.kt     # Lazy model unpack + AudioRecord + JNI wrapper
 │   ├── MainActivity.kt      # Setup checklist, test box, settings
 │   └── Prefs.kt             # SharedPreferences wrapper
 ├── jni/tinyasr_jni.c        # C JNI bridge with big-core thread pinning
 └── assets/en_25k.tsv        # Frequency-ranked English dictionary
-native/build_native.sh       # Builds libtinyasr_jni.so (16 KB aligned)
+native/build_native.sh       # Builds libtinyasr_jni.so (NDK r30 LTS, 16 KB aligned)
 scripts/download_models.sh   # Fetches TinyASR + Silero VAD models
 ```
 
 ## Build from Source
 
-Prerequisites: JDK 21, Gradle 8.8+, Android SDK (API 35) + NDK `28.2.13676358`, Rust with `aarch64-linux-android` target.
+Prerequisites: JDK 21, Gradle `9.9.4`, Android 17 SDK (`API 37`, Build-Tools `37.0.0`), NDK r30 LTS (`30.0.16248370`), Rust with `aarch64-linux-android` target.
 
 ```bash
 # 1. Clone TinyASR source (sparse, skips other language packs)

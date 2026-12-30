@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 TINYASR_DIR="${TINYASR_DIR:-/home/antigravity/tinyasr-src}"
-NDK="${ANDROID_NDK_HOME:-/opt/android-sdk/ndk/28.2.13676358}"
+NDK="${ANDROID_NDK_HOME:-/opt/android-sdk/ndk/30.0.16248370}"
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 API=24
 OUT_DIR="$PROJECT_DIR/app/src/main/jniLibs/arm64-v8a"

@@ -22,13 +22,13 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.8'
+          gradle-version: '9.9.4'
 
-      - name: Install Android SDK 35 and NDK 28
+      - name: Install Android 17 SDK (API 37), Build-Tools 37, and NDK r30 LTS
         run: |
           SDK_BIN="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)"
           yes | "$SDK_BIN" --licenses > /dev/null || true
-          "$SDK_BIN" "ndk;28.2.13676358" "platforms;android-35" "build-tools;35.0.0"
+          "$SDK_BIN" "ndk;30.0.16248370" "platforms;android-37.0" "build-tools;37.0.0"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -42,36 +42,36 @@ jobs:
       - name: Download models & dictionary
         run: chmod +x scripts/download_models.sh && ./scripts/download_models.sh
 
-      - name: Build TinyASR JNI native library (arm64-v8a)
+      - name: Build TinyASR JNI native library (arm64-v8a, NDK r30 LTS)
         env:
           TINYASR_DIR: ${{ runner.temp }}/tinyasr-src
         run: |
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
           chmod +x native/build_native.sh
           ./native/build_native.sh
 
       - name: Build Release APK
         run: |
           gradle assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk GlideVoice-1.0.0-arm64.apk
-          ls -lh GlideVoice-1.0.0-arm64.apk
+          cp app/build/outputs/apk/release/app-release.apk GlideVoice-1.1.0-arm64.apk
+          ls -lh GlideVoice-1.1.0-arm64.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GlideVoice-1.0.0-arm64
-          path: GlideVoice-1.0.0-arm64.apk
+          name: GlideVoice-1.1.0-arm64
+          path: GlideVoice-1.1.0-arm64.apk
 
       - name: Publish GitHub Release with direct APK download
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.0.0"
+          TAG="v1.1.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" GlideVoice-1.0.0-arm64.apk --clobber
+            gh release upload "$TAG" GlideVoice-1.1.0-arm64.apk --clobber
           else
-            gh release create "$TAG" GlideVoice-1.0.0-arm64.apk \
-              --title "GlideVoice v1.0.0 (arm64-v8a)" \
-              --notes "Ultra-lightweight 100% offline Android keyboard with glide typing (25k English dictionary) and Telegram TinyASR on-device speech recognition (en/es/it/pt + Silero VAD). Only RECORD_AUDIO and VIBRATE permissions (no INTERNET). 16 KB page-aligned for Android 15/16." \
+            gh release create "$TAG" GlideVoice-1.1.0-arm64.apk \
+              --title "GlideVoice v1.1.0 (Android 17, arm64-v8a)" \
+              --notes "Built with the latest December 2026 stable Android stack: AGP 9.5.3 (built-in Kotlin), Gradle 9.9.4, Android 17 (API 37), Build-Tools 37.0.0, NDK r30 LTS, R8 full mode, and 16 KB page alignment. Includes Gboard-style pill keys, optional number row, quick Settings gear, gesture-bar inset padding, WebP icons, 25k-word glide typing, and 100% offline Telegram TinyASR dictation (en/es/it/pt + Silero VAD)." \
               --latest
           fi

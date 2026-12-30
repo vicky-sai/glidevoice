@@ -15,6 +15,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("glide", true)
         set(v) = sp.edit().putBoolean("glide", v).apply()
 
+    var numberRowEnabled: Boolean
+        get() = sp.getBoolean("number_row", false)
+        set(v) = sp.edit().putBoolean("number_row", v).apply()
+
     var autoCapEnabled: Boolean
         get() = sp.getBoolean("auto_cap", true)
         set(v) = sp.edit().putBoolean("auto_cap", v).apply()

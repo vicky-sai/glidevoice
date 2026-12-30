@@ -185,6 +185,9 @@ class MainActivity : Activity() {
         settingsCard.addView(makeToggleRow("Glide typing", prefs.glideEnabled) {
             prefs.glideEnabled = it
         })
+        settingsCard.addView(makeToggleRow("Number row", prefs.numberRowEnabled) {
+            prefs.numberRowEnabled = it
+        })
         settingsCard.addView(makeToggleRow("Haptic feedback", prefs.hapticsEnabled) {
             prefs.hapticsEnabled = it
         })
@@ -219,7 +222,7 @@ class MainActivity : Activity() {
 
         // Footer
         col.addView(TextView(this).apply {
-            text = "100% Offline • No Internet Permission • Powered by TinyASR (Apache-2.0)"
+            text = "v1.1.0 • 100% Offline • No Internet Permission • TinyASR"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(getColor(R.color.text_secondary))

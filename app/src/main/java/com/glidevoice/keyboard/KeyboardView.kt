@@ -84,6 +84,23 @@ class KeyboardView @JvmOverloads constructor(
     var listener: Listener? = null
     var glideEnabled: Boolean = true
     var hapticsEnabled: Boolean = true
+    var numberRowEnabled: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                buildRows()
+                requestLayout()
+                layoutKeys(width, height)
+                invalidate()
+            }
+        }
+    var spaceLabel: String = "English"
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
     var heightScale: Float = 1.0f
         set(value) {
             if (field != value) {
@@ -188,6 +205,7 @@ class KeyboardView @JvmOverloads constructor(
     private var isSwipingBackspace = false
     private var backspaceSwipeAccum = 0f
     private var lastBackspaceX = 0f
+    private var alphaAreaTop = 0f
     private var alphaAreaHeight = 0f
 
     // Long press popup state
@@ -242,13 +260,16 @@ class KeyboardView @JvmOverloads constructor(
         rows.clear()
         when (mode) {
             Mode.ALPHA -> {
+                if (numberRowEnabled) {
+                    rows.add("1234567890".map { Key(it.toString(), CODE_CHAR, 1f) })
+                }
                 val topDigits = arrayOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
                 val row0 = "qwertyuiop".mapIndexed { i, c ->
                     Key(
                         label = c.toString(),
                         code = CODE_CHAR,
                         weight = 1f,
-                        hint = topDigits[i],
+                        hint = if (numberRowEnabled) null else topDigits[i],
                         longPressItems = arrayOf(topDigits[i])
                     )
                 }
@@ -287,7 +308,7 @@ class KeyboardView @JvmOverloads constructor(
                 val row3 = listOf(
                     Key("?123", CODE_MODE_NUM, 1.5f, isFn = true),
                     Key(",", CODE_CHAR, 1.0f, isFn = true, longPressItems = arrayOf(",", ";", ":", "/")),
-                    Key("English", CODE_SPACE, 4.9f, isFn = false),
+                    Key(spaceLabel, CODE_SPACE, 4.9f, isFn = false),
                     Key(".", CODE_CHAR, 1.0f, isFn = true, longPressItems = arrayOf(".", "?", "!", "'", "\"", "-", ":")),
                     Key(actionLabel, CODE_ENTER, 1.6f, isFn = true)
                 )
@@ -344,7 +365,8 @@ class KeyboardView @JvmOverloads constructor(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val baseRowH = dp(54f) * heightScale
-        val totalH = (baseRowH * 4 + dp(12f)).toInt()
+        val numRowExtra = if (mode == Mode.ALPHA && numberRowEnabled) baseRowH * 0.76f else 0f
+        val totalH = (baseRowH * 4 + numRowExtra + dp(12f)).toInt()
         setMeasuredDimension(w, totalH)
     }
 
@@ -361,18 +383,25 @@ class KeyboardView @JvmOverloads constructor(
         val gapX = dp(5f)
         val gapY = dp(8f)
         val availH = h - padTop - padBottom
-        val rowH = availH / rows.size.toFloat()
-        alphaAreaHeight = rowH * 3f
+        val hasNumRow = (mode == Mode.ALPHA && numberRowEnabled && rows.size == 5)
+        val rowUnits = if (hasNumRow) 4.76f else rows.size.toFloat()
+        val unitH = availH / rowUnits
+        val numRowH = if (hasNumRow) unitH * 0.76f else 0f
+        alphaAreaTop = padTop + numRowH
+        alphaAreaHeight = unitH * 3f
         alphaCenters.clear()
 
+        var curTop = padTop
         for (r in rows.indices) {
             val row = rows[r]
-            val top = padTop + r * rowH
-            val bottom = top + rowH
+            val rh = if (hasNumRow && r == 0) numRowH else unitH
+            val top = curTop
+            val bottom = top + rh
+            curTop = bottom
             val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat()
             val rowWidth = w - padH * 2f
 
-            // Slightly inset the 9-key home row like standard Android keyboards
+            // Slightly inset the 9-key home row like Gboard
             val extraInset = if (row.size == 9 && mode != Mode.NUM_SYM && mode != Mode.ALT_SYM) {
                 rowWidth * 0.05f
             } else {
@@ -393,7 +422,7 @@ class KeyboardView @JvmOverloads constructor(
                 if (mode == Mode.ALPHA && key.code == CODE_CHAR && key.label.length == 1) {
                     val ch = key.label[0]
                     if (ch in 'a'..'z') {
-                        alphaCenters[ch] = PointF(key.rect.centerX(), key.rect.centerY() - padTop)
+                        alphaCenters[ch] = PointF(key.rect.centerX(), key.rect.centerY() - alphaAreaTop)
                     }
                 }
                 curX += kw
@@ -409,8 +438,8 @@ class KeyboardView @JvmOverloads constructor(
         super.onDraw(canvas)
         canvas.drawColor(colorKbBg)
 
-        val radius = dp(7f)
-        val shadowOffset = dp(1.5f)
+        val baseRadius = dp(8f)
+        val shadowOffset = dp(1.25f)
         val textSizeAlpha = sp(22f)
         val textSizeFn = sp(14f)
         val hintSize = sp(9.5f)
@@ -420,6 +449,11 @@ class KeyboardView @JvmOverloads constructor(
             for (k in row) {
                 val pressed = (k === activeKey && !isGliding && popupOptions == null)
                 val dr = k.drawRect
+                val radius = when (k.code) {
+                    CODE_ENTER -> dr.height() * 0.5f
+                    CODE_SPACE -> dr.height() * 0.34f
+                    else -> baseRadius
+                }
 
                 // Subtle bottom shadow
                 if (!pressed) {
@@ -448,9 +482,9 @@ class KeyboardView @JvmOverloads constructor(
                     CODE_SPACE -> {
                         labelPaint.textSize = sp(12f)
                         labelPaint.color = colorHint
-                        val spaceLabel = if (mode == Mode.ALPHA) "GlideVoice" else "space"
+                        val label = if (mode == Mode.ALPHA) spaceLabel else "space"
                         val fm = labelPaint.fontMetrics
-                        canvas.drawText(spaceLabel, cx, cy - (fm.ascent + fm.descent) * 0.5f, labelPaint)
+                        canvas.drawText(label, cx, cy - (fm.ascent + fm.descent) * 0.5f, labelPaint)
                     }
                     else -> {
                         val isAction = k.code == CODE_ENTER
@@ -787,12 +821,11 @@ class KeyboardView @JvmOverloads constructor(
                 }
 
                 if (isGliding) {
-                    val padTop = dp(6f)
                     val pts = FloatArray(trailPts.size)
                     var i = 0
                     while (i + 1 < trailPts.size) {
                         pts[i] = trailPts[i]
-                        pts[i + 1] = trailPts[i + 1] - padTop
+                        pts[i + 1] = trailPts[i + 1] - alphaAreaTop
                         i += 2
                     }
                     fadePts.clear()
