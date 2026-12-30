@@ -12,8 +12,8 @@ android {
         applicationId = "com.glidevoice.keyboard"
         minSdk = 24
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.3.2"
+        versionCode = 8
+        versionName = "1.3.3"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
