@@ -264,9 +264,45 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         root.addView(keyboardContainer)
         root.addView(navSpacer)
 
+        val rootFrame = FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            addView(
+                root,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+        // Full-height transparent overlay drawn ABOVE the suggestions bar so top-row key previews
+        // and long-press accent/digit popups never clip behind the suggestions strip.
+        val popupOverlay = object : View(this) {
+            override fun onDraw(canvas: Canvas) {
+                if (::keyboardView.isInitialized && ::keyboardContainer.isInitialized) {
+                    keyboardView.drawPopupsOnOverlay(canvas, keyboardContainer.top.toFloat())
+                }
+            }
+        }.apply {
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        keyboardView.popupOverlay = popupOverlay
+        rootFrame.addView(
+            popupOverlay,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
         // Guarantee clearance above both 3-button navigation bars and gesture pills (Android 15–17 + OEM skins)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            root.setOnApplyWindowInsetsListener { v, insets ->
+            rootFrame.setOnApplyWindowInsetsListener { v, insets ->
                 val nav = insets.getInsetsIgnoringVisibility(
                     android.view.WindowInsets.Type.navigationBars()
                 ).bottom
@@ -281,7 +317,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
                 }
                 insets
             }
-            root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            rootFrame.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(v: View) {
                     v.requestApplyInsets()
                     v.post { applyFallbackNavClearance(v) }
@@ -290,9 +326,9 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
             })
         }
 
-        this.imeRootView = root
+        this.imeRootView = rootFrame
         updateDefaultHint()
-        return root
+        return rootFrame
     }
 
     private var imeRootView: View? = null

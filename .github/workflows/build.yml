@@ -53,25 +53,25 @@ jobs:
       - name: Build Release APK
         run: |
           gradle assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk GlideVoice-1.3.1-arm64.apk
-          ls -lh GlideVoice-1.3.1-arm64.apk
+          cp app/build/outputs/apk/release/app-release.apk GlideVoice-1.3.2-arm64.apk
+          ls -lh GlideVoice-1.3.2-arm64.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GlideVoice-1.3.1-arm64
-          path: GlideVoice-1.3.1-arm64.apk
+          name: GlideVoice-1.3.2-arm64
+          path: GlideVoice-1.3.2-arm64.apk
 
       - name: Publish GitHub Release with direct APK download
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.3.1"
+          TAG="v1.3.2"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" GlideVoice-1.3.1-arm64.apk --clobber
+            gh release upload "$TAG" GlideVoice-1.3.2-arm64.apk --clobber
           else
-            gh release create "$TAG" GlideVoice-1.3.1-arm64.apk \
-              --title "GlideVoice v1.3.1 (French/Accented Long-Press & Cleaner App UI)" \
-              --notes "Adds French & Latin accented letter popups on long-press (e.g. a→à â æ á ä ã, e→é è ê ë, c→ç, o→ô œ, u→ù û ü, i→î ï, y→ÿ, n→ñ, s→ß; auto-uppercase with Shift, auto-sized to screen width). Removes the manual custom-word input box from the app so custom words are saved purely via the keyboard suggestion bar / undo." \
+            gh release create "$TAG" GlideVoice-1.3.2-arm64.apk \
+              --title "GlideVoice v1.3.2 (Unclipped Top-Row Popups, French Accents & Cleaner App)" \
+              --notes "Fixes top-row key preview bubbles and long-press accent/digit popups clipping behind the suggestions bar by drawing them on a full-height transparent overlay above the strip. Also includes full French/Latin accented long-press variants (auto-uppercase with Shift) and removes the manual custom-word input box from the app." \
               --latest
           fi

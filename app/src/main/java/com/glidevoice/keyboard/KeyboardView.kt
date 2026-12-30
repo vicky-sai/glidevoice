@@ -247,8 +247,9 @@ class KeyboardView @JvmOverloads constructor(
         }
     }
 
+    var popupOverlay: View? = null
+
     init {
-        setLayerType(LAYER_TYPE_HARDWARE, null)
         buildRows()
     }
 
@@ -272,7 +273,7 @@ class KeyboardView @JvmOverloads constructor(
                         'y' -> arrayOf("6", "ÿ", "ý")
                         'u' -> arrayOf("7", "ù", "û", "ü", "ú", "ū")
                         'i' -> arrayOf("8", "î", "ï", "í", "ì", "ī")
-                        'o' -> arrayOf("9", "ô", "œ", "ö", "ò", "ó", "õ")
+                        'o' -> arrayOf("9", "ô", "œ", "ō", "ö", "ò", "ó", "õ")
                         else -> arrayOf(topDigits[i])
                     }
                     Key(
@@ -285,7 +286,7 @@ class KeyboardView @JvmOverloads constructor(
                 }
                 val row1 = "asdfghjkl".map { c ->
                     val (hint, lp) = when (c) {
-                        'a' -> "@" to arrayOf("à", "â", "æ", "á", "ä", "ã", "@")
+                        'a' -> "@" to arrayOf("à", "â", "æ", "ā", "á", "ä", "ã", "@")
                         's' -> "#" to arrayOf("ß", "ś", "š", "#")
                         'd' -> "$" to arrayOf("$")
                         'f' -> "_" to arrayOf("_")
@@ -544,18 +545,39 @@ class KeyboardView @JvmOverloads constructor(
             }
         }
 
+        val overlay = popupOverlay
+        if (overlay != null) {
+            overlay.invalidate()
+        } else {
+            drawPopupsOnCanvas(canvas, 0f)
+        }
+    }
+
+    /**
+     * Called by the full-height transparent overlay sitting above both the suggestion strip
+     * and the keyboard, so top-row key previews and long-press popups never clip behind the strip.
+     */
+    fun drawPopupsOnOverlay(canvas: Canvas, offsetY: Float) {
+        if (visibility != VISIBLE) return
+        val save = canvas.save()
+        canvas.translate(0f, offsetY)
+        drawPopupsOnCanvas(canvas, offsetY)
+        canvas.restoreToCount(save)
+    }
+
+    private fun drawPopupsOnCanvas(canvas: Canvas, offsetY: Float) {
         // Draw key preview bubble on tap
         val ak = activeKey
         if (ak != null && !isGliding && !isScrubbingSpace && popupOptions == null &&
             ak.code == CODE_CHAR && ak.label.length == 1
         ) {
-            drawKeyPreview(canvas, ak)
+            drawKeyPreview(canvas, ak, offsetY)
         }
 
         // Draw long-press picker popup
         val opts = popupOptions
         if (opts != null && opts.isNotEmpty()) {
-            drawLongPressPopup(canvas, opts)
+            drawLongPressPopup(canvas, opts, offsetY)
         }
     }
 
@@ -589,14 +611,14 @@ class KeyboardView @JvmOverloads constructor(
         canvas.drawPath(trailPath, trailCorePaint)
     }
 
-    private fun drawKeyPreview(canvas: Canvas, key: Key) {
+    private fun drawKeyPreview(canvas: Canvas, key: Key, offsetY: Float) {
         val dr = key.drawRect
         val pw = max(dr.width() * 1.18f, dp(42f))
         val ph = dp(50f)
         val left = (dr.centerX() - pw * 0.5f).coerceIn(dp(2f), width - pw - dp(2f))
         val bottom = dr.top - dp(4f)
-        val top = bottom - ph
-        val box = RectF(left, top, left + pw, bottom)
+        val top = max(dp(2f) - offsetY, bottom - ph)
+        val box = RectF(left, top, left + pw, max(top + dp(34f), bottom))
         canvas.drawRoundRect(box, dp(10f), dp(10f), popupPaint)
         canvas.drawRoundRect(box, dp(10f), dp(10f), popupBorderPaint)
 
@@ -625,19 +647,20 @@ class KeyboardView @JvmOverloads constructor(
         return raw
     }
 
-    private fun drawLongPressPopup(canvas: Canvas, opts: Array<String>) {
+    private fun drawLongPressPopup(canvas: Canvas, opts: Array<String>, offsetY: Float) {
         val itemW = popupItemWidth(opts.size)
         val itemH = dp(44f)
         val totalW = itemW * opts.size
         val startX = (popupAnchor.centerX() - totalW * 0.5f).coerceIn(dp(4f), width - totalW - dp(4f))
         val bottom = popupAnchor.top - dp(6f)
-        val top = bottom - itemH
-        val box = RectF(startX, top, startX + totalW, bottom)
+        val top = max(dp(2f) - offsetY, bottom - itemH)
+        val clampedBottom = max(top + dp(34f), bottom)
+        val box = RectF(startX, top, startX + totalW, clampedBottom)
         canvas.drawRoundRect(box, dp(10f), dp(10f), popupPaint)
         canvas.drawRoundRect(box, dp(10f), dp(10f), popupBorderPaint)
 
         for (i in opts.indices) {
-            val cell = RectF(startX + i * itemW, top, startX + (i + 1) * itemW, bottom)
+            val cell = RectF(startX + i * itemW, top, startX + (i + 1) * itemW, clampedBottom)
             if (i == popupSelectedIdx) {
                 keyPaint.color = colorAccent
                 canvas.drawRoundRect(cell.left + dp(3f), cell.top + dp(3f), cell.right - dp(3f), cell.bottom - dp(3f), dp(7f), dp(7f), keyPaint)
