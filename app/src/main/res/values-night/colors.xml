@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_surface">#0B1117</color>
+    <color name="card_bg">#161F2A</color>
+    <color name="text_primary">#F3F4F6</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="accent">#2DD4BF</color>
+    <color name="accent_soft">#134E4A</color>
+    <color name="kb_bg">#11161D</color>
+    <color name="key_bg">#232B36</color>
+    <color name="key_bg_pressed">#374354</color>
+    <color name="key_fn_bg">#1A212B</color>
+    <color name="key_fn_pressed">#2A3544</color>
+    <color name="key_text">#F3F4F6</color>
+    <color name="key_hint">#8B99AE</color>
+    <color name="key_shadow">#55000000</color>
+    <color name="strip_bg">#161C24</color>
+    <color name="divider">#252E3A</color>
+    <color name="mic_active">#F87171</color>
+    <color name="ic_launcher_bg">#D8ECE8</color>
+</resources>

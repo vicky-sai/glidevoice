@@ -1,0 +1,40 @@
+package com.glidevoice.keyboard
+
+import android.content.Context
+import android.content.SharedPreferences
+
+class Prefs(context: Context) {
+    private val sp: SharedPreferences =
+        context.getSharedPreferences("glidevoice_prefs", Context.MODE_PRIVATE)
+
+    var hapticsEnabled: Boolean
+        get() = sp.getBoolean("haptics", true)
+        set(v) = sp.edit().putBoolean("haptics", v).apply()
+
+    var glideEnabled: Boolean
+        get() = sp.getBoolean("glide", true)
+        set(v) = sp.edit().putBoolean("glide", v).apply()
+
+    var autoCapEnabled: Boolean
+        get() = sp.getBoolean("auto_cap", true)
+        set(v) = sp.edit().putBoolean("auto_cap", v).apply()
+
+    var doubleSpacePeriod: Boolean
+        get() = sp.getBoolean("double_space_period", true)
+        set(v) = sp.edit().putBoolean("double_space_period", v).apply()
+
+    /** 4 = full-context beam search (best accuracy), 1 = greedy (fastest). */
+    var asrBeam: Int
+        get() = sp.getInt("asr_beam", 4)
+        set(v) = sp.edit().putInt("asr_beam", v).apply()
+
+    /** Height multiplier: 0.90f (Compact), 1.0f (Normal), 1.14f (Tall). */
+    var heightScale: Float
+        get() = sp.getFloat("height_scale", 1.0f)
+        set(v) = sp.edit().putFloat("height_scale", v).apply()
+
+    /** Active language code inside en-es-it-pt.tzf ("en", "es", "it", "pt"). */
+    var voiceLang: String
+        get() = sp.getString("voice_lang", "en") ?: "en"
+        set(v) = sp.edit().putString("voice_lang", v).apply()
+}

@@ -1,0 +1,19 @@
+# Gradle / Android build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Generated binaries & large model files (fetch via scripts/download_models.sh)
+*.apk
+*.aab
+*.so
+app/src/main/jniLibs/
+app/src/main/assets/*.tzf
+app/src/main/assets/*.tzf.gz
+app/src/main/assets/*.onnx
+app/src/main/assets/*.onnx.gz

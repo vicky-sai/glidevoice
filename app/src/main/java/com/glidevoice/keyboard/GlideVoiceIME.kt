@@ -1,0 +1,708 @@
+package com.glidevoice.keyboard
+
+import android.Manifest
+import android.animation.ValueAnimator
+import android.content.ComponentCallbacks2
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PointF
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.inputmethodservice.InputMethodService
+import android.os.Build
+import android.text.InputType
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.util.concurrent.Executors
+
+/**
+ * Lightweight Android InputMethodService pairing:
+ * 1. Fast Canvas tap + glide typing (25k English frequency dictionary)
+ * 2. Offline Telegram TinyASR live voice dictation (zero network permission)
+ */
+class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
+
+    private lateinit var prefs: Prefs
+    private lateinit var glideDecoder: GlideDecoder
+    private lateinit var asrEngine: TinyAsrEngine
+    private val decodeExecutor = Executors.newSingleThreadExecutor()
+
+    private lateinit var keyboardView: KeyboardView
+    private lateinit var normalBar: LinearLayout
+    private lateinit var voiceBar: LinearLayout
+    private lateinit var suggestionViews: Array<TextView>
+    private lateinit var micButton: ImageView
+    private lateinit var voiceStopButton: ImageView
+    private lateinit var voiceStatusText: TextView
+    private lateinit var waveformView: WaveformView
+
+    private var lastSpaceTime = 0L
+    private var lastGlidedText: String? = null
+    private var lastGlidedLength = 0
+    private var isVoiceActive = false
+    private var voiceCommittedLen = 0
+    private var voiceAddedLeadingSpace = false
+    private var currentVoicePartial = ""
+    private var isPasswordField = false
+    private var pulseAnimator: ValueAnimator? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        glideDecoder = GlideDecoder()
+        asrEngine = TinyAsrEngine(this)
+
+        // Load tiny 25k English dictionary immediately on background thread
+        decodeExecutor.execute {
+            glideDecoder.loadFromAssets(this)
+        }
+    }
+
+    override fun onCreateInputView(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(getColor(R.color.kb_bg))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        // Slim 46dp top strip (switches cleanly between suggestions and live TinyASR waveform)
+        val stripContainer = FrameLayout(this).apply {
+            setBackgroundColor(getColor(R.color.strip_bg))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(46f).toInt()
+            )
+        }
+
+        // Normal suggestion bar
+        normalBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8f).toInt(), 0, dp(8f).toInt(), 0)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val chipsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+
+        suggestionViews = Array(3) { idx ->
+            TextView(this).apply {
+                textSize = 14.5f
+                setTextColor(getColor(R.color.text_primary))
+                typeface = Typeface.create("sans-serif", if (idx == 0) Typeface.BOLD else Typeface.NORMAL)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(8f).toInt(), dp(6f).toInt(), dp(8f).toInt(), dp(6f).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                setOnClickListener {
+                    val chosen = text?.toString().orEmpty()
+                    if (chosen.isNotEmpty()) {
+                        onSuggestionPicked(chosen)
+                    }
+                }
+            }
+        }
+        suggestionViews.forEach { chipsContainer.addView(it) }
+        normalBar.addView(chipsContainer)
+
+        micButton = ImageView(this).apply {
+            setImageResource(R.drawable.ic_mic)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(7f).toInt(), dp(7f).toInt(), dp(7f).toInt(), dp(7f).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(getColor(R.color.accent))
+            }
+            setColorFilter(0xFF0B1117.toInt())
+            layoutParams = LinearLayout.LayoutParams(dp(34f).toInt(), dp(34f).toInt()).apply {
+                marginStart = dp(6f).toInt()
+            }
+            setOnClickListener { startVoiceInput() }
+        }
+        normalBar.addView(micButton)
+
+        // Voice dictation bar
+        voiceBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(10f).toInt(), 0, dp(8f).toInt(), 0)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        waveformView = WaveformView(this, getColor(R.color.accent)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(58f).toInt(), dp(26f).toInt()).apply {
+                marginEnd = dp(8f).toInt()
+            }
+        }
+        voiceBar.addView(waveformView)
+
+        voiceStatusText = TextView(this).apply {
+            text = "Listening…"
+            textSize = 14f
+            setTextColor(getColor(R.color.text_primary))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.START
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        voiceBar.addView(voiceStatusText)
+
+        voiceStopButton = ImageView(this).apply {
+            setImageResource(R.drawable.ic_stop)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(7f).toInt(), dp(7f).toInt(), dp(7f).toInt(), dp(7f).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(getColor(R.color.mic_active))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(34f).toInt(), dp(34f).toInt()).apply {
+                marginStart = dp(8f).toInt()
+            }
+            setOnClickListener { stopVoiceInput() }
+        }
+        voiceBar.addView(voiceStopButton)
+
+        stripContainer.addView(normalBar)
+        stripContainer.addView(voiceBar)
+
+        val divider = View(this).apply {
+            setBackgroundColor(getColor(R.color.divider))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                maxOf(1, dp(0.75f).toInt())
+            )
+        }
+
+        keyboardView = KeyboardView(this).apply {
+            listener = this@GlideVoiceIME
+            glideEnabled = prefs.glideEnabled
+            hapticsEnabled = prefs.hapticsEnabled
+            heightScale = prefs.heightScale
+        }
+
+        root.addView(stripContainer)
+        root.addView(divider)
+        root.addView(keyboardView)
+
+        updateDefaultHint()
+        return root
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        if (!::keyboardView.isInitialized) return
+
+        keyboardView.glideEnabled = prefs.glideEnabled
+        keyboardView.hapticsEnabled = prefs.hapticsEnabled
+        keyboardView.heightScale = prefs.heightScale
+
+        val inputType = info?.inputType ?: 0
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        isPasswordField = variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+            variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+
+        keyboardView.actionLabel = resolveActionLabel(info)
+        lastGlidedText = null
+        lastGlidedLength = 0
+        updateAutoShift()
+        updateSuggestionsForCursor()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        if (isVoiceActive) {
+            stopVoiceInput()
+        }
+        super.onFinishInputView(finishingInput)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && !asrEngine.isRecording) {
+            // Keep memory tiny while keyboard is idle in background
+            asrEngine.unload()
+        }
+    }
+
+    override fun onDestroy() {
+        pulseAnimator?.cancel()
+        asrEngine.shutdown()
+        decodeExecutor.shutdown()
+        super.onDestroy()
+    }
+
+    private fun resolveActionLabel(info: EditorInfo?): String {
+        val opts = info?.imeOptions ?: 0
+        val action = opts and EditorInfo.IME_MASK_ACTION
+        if ((opts and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) return "↵"
+        return when (action) {
+            EditorInfo.IME_ACTION_SEARCH -> "Search"
+            EditorInfo.IME_ACTION_SEND -> "Send"
+            EditorInfo.IME_ACTION_GO -> "Go"
+            EditorInfo.IME_ACTION_NEXT -> "Next"
+            EditorInfo.IME_ACTION_DONE -> "Done"
+            else -> "↵"
+        }
+    }
+
+    // ---- KeyboardView.Listener ----
+
+    override fun onKeyChar(ch: String) {
+        if (isVoiceActive) stopVoiceInput()
+        val ic = currentInputConnection ?: return
+        lastGlidedText = null
+        lastGlidedLength = 0
+
+        // Smart spacing cleanup when typing punctuation right after a glided space
+        if (ch.length == 1 && ch[0] in charArrayOf('.', ',', '!', '?', ';', ':')) {
+            val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+            if (before.endsWith(" ")) {
+                ic.deleteSurroundingText(1, 0)
+            }
+        }
+        ic.commitText(ch, 1)
+        updateAutoShift()
+        updateSuggestionsForCursor()
+    }
+
+    override fun onBackspace() {
+        if (isVoiceActive) stopVoiceInput()
+        val ic = currentInputConnection ?: return
+        val selected = ic.getSelectedText(0)
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText("", 1)
+        } else if (lastGlidedLength > 0 && lastGlidedText != null) {
+            // Classic pro touch: single Backspace removes entire just-glided word cleanly
+            val before = ic.getTextBeforeCursor(lastGlidedLength, 0)?.toString()
+            if (before == lastGlidedText) {
+                ic.deleteSurroundingText(lastGlidedLength, 0)
+            } else {
+                deleteOneCodePoint(ic)
+            }
+        } else {
+            deleteOneCodePoint(ic)
+        }
+        lastGlidedText = null
+        lastGlidedLength = 0
+        updateAutoShift()
+        updateSuggestionsForCursor()
+    }
+
+    private fun deleteOneCodePoint(ic: android.view.inputmethod.InputConnection) {
+        val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        if (before.isEmpty()) {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+            return
+        }
+        val cp = before.codePointBefore(before.length)
+        val count = Character.charCount(cp)
+        ic.deleteSurroundingText(count, 0)
+    }
+
+    override fun onDeleteWord() {
+        if (isVoiceActive) stopVoiceInput()
+        val ic = currentInputConnection ?: return
+        lastGlidedText = null
+        lastGlidedLength = 0
+        val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
+        if (before.isEmpty()) return
+        var i = before.length
+        while (i > 0 && before[i - 1].isWhitespace()) i--
+        while (i > 0 && !before[i - 1].isWhitespace()) i--
+        val del = before.length - i
+        if (del > 0) ic.deleteSurroundingText(del, 0)
+        updateAutoShift()
+        updateSuggestionsForCursor()
+    }
+
+    override fun onSpace() {
+        if (isVoiceActive) stopVoiceInput()
+        val ic = currentInputConnection ?: return
+        lastGlidedText = null
+        lastGlidedLength = 0
+        val now = System.currentTimeMillis()
+        if (prefs.doubleSpacePeriod && now - lastSpaceTime < 360L) {
+            val before = ic.getTextBeforeCursor(3, 0)?.toString().orEmpty()
+            if (before.length >= 2 && before.endsWith(" ") && before[before.length - 2].isLetterOrDigit()) {
+                ic.deleteSurroundingText(1, 0)
+                ic.commitText(". ", 1)
+                lastSpaceTime = 0L
+                updateAutoShift()
+                updateSuggestionsForCursor()
+                return
+            }
+        }
+        ic.commitText(" ", 1)
+        lastSpaceTime = now
+        updateAutoShift()
+        updateSuggestionsForCursor()
+    }
+
+    override fun onEnter() {
+        if (isVoiceActive) stopVoiceInput()
+        val ic = currentInputConnection ?: return
+        lastGlidedText = null
+        lastGlidedLength = 0
+        val info = currentInputEditorInfo
+        val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+        val noEnterAction = ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        if (!noEnterAction && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            ic.performEditorAction(action)
+        } else {
+            ic.commitText("\n", 1)
+        }
+        updateAutoShift()
+        updateDefaultHint()
+    }
+
+    override fun onMoveCursor(delta: Int) {
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(200, 0)?.toString().orEmpty()
+        val after = ic.getTextAfterCursor(200, 0)?.toString().orEmpty()
+        val key = if (delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+        if ((delta < 0 && before.isNotEmpty()) || (delta > 0 && after.isNotEmpty())) {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+        }
+    }
+
+    override fun onGlideStart() {
+        if (isVoiceActive) stopVoiceInput()
+    }
+
+    override fun onGlideFinished(points: FloatArray, width: Float, height: Float) {
+        if (isVoiceActive || isPasswordField) return
+        decodeExecutor.execute {
+            if (!glideDecoder.isLoaded) glideDecoder.loadFromAssets(this)
+            val candidates = glideDecoder.decodeGlide(points, width, height, 3)
+            if (candidates.isEmpty()) return@execute
+
+            keyboardView.post {
+                val ic = currentInputConnection ?: return@post
+                val before = ic.getTextBeforeCursor(4, 0)?.toString().orEmpty()
+                val shouldCap = keyboardView.shiftState != KeyboardView.ShiftState.OFF || shouldAutoCap(before)
+                val formatted = candidates.mapIndexed { idx, w ->
+                    when {
+                        w == "i" -> "I"
+                        idx == 0 && shouldCap -> w.replaceFirstChar { it.uppercaseChar() }
+                        shouldCap -> w.replaceFirstChar { it.uppercaseChar() }
+                        else -> w
+                    }
+                }
+                val top = formatted[0]
+                val leading = if (before.isNotEmpty() && !before.last().isWhitespace() &&
+                    before.last() !in charArrayOf('(', '[', '{', '"', '\'')
+                ) " " else ""
+
+                val inserted = "$leading$top "
+                ic.commitText(inserted, 1)
+                lastGlidedText = inserted
+                lastGlidedLength = inserted.length
+                if (keyboardView.shiftState == KeyboardView.ShiftState.ON) {
+                    keyboardView.shiftState = KeyboardView.ShiftState.OFF
+                }
+                showSuggestions(formatted)
+                updateAutoShift()
+            }
+        }
+    }
+
+    override fun onShiftChanged(state: KeyboardView.ShiftState) {
+        // Handled visually inside KeyboardView
+    }
+
+    override fun onAlphaLayoutReady(centers: Map<Char, PointF>, width: Float, height: Float) {
+        decodeExecutor.execute {
+            glideDecoder.updateKeyLayout(centers, width, height)
+        }
+    }
+
+    // ---- Suggestions ----
+
+    private fun onSuggestionPicked(chosen: String) {
+        val ic = currentInputConnection ?: return
+        if (lastGlidedLength > 0 && lastGlidedText != null) {
+            val before = ic.getTextBeforeCursor(lastGlidedLength, 0)?.toString()
+            if (before != null && before == lastGlidedText) {
+                val leading = if (before.startsWith(" ")) " " else ""
+                val replacement = "$leading$chosen "
+                ic.deleteSurroundingText(lastGlidedLength, 0)
+                ic.commitText(replacement, 1)
+                lastGlidedText = replacement
+                lastGlidedLength = replacement.length
+                updateAutoShift()
+                return
+            }
+        }
+        // Prefix replacement
+        val prefix = getCurrentWordPrefix()
+        if (prefix.isNotEmpty()) {
+            ic.deleteSurroundingText(prefix.length, 0)
+            val cased = if (prefix[0].isUpperCase()) chosen.replaceFirstChar { it.uppercaseChar() } else chosen
+            ic.commitText("$cased ", 1)
+        } else {
+            ic.commitText("$chosen ", 1)
+        }
+        lastGlidedText = null
+        lastGlidedLength = 0
+        updateAutoShift()
+        updateDefaultHint()
+    }
+
+    private fun getCurrentWordPrefix(): String {
+        val ic = currentInputConnection ?: return ""
+        val before = ic.getTextBeforeCursor(28, 0)?.toString().orEmpty()
+        var i = before.length
+        while (i > 0 && before[i - 1].isLetter()) i--
+        return before.substring(i)
+    }
+
+    private fun updateSuggestionsForCursor() {
+        if (isPasswordField || isVoiceActive) {
+            clearSuggestions()
+            return
+        }
+        if (lastGlidedText != null) return
+        val prefix = getCurrentWordPrefix()
+        if (prefix.isEmpty()) {
+            updateDefaultHint()
+            return
+        }
+        decodeExecutor.execute {
+            if (!glideDecoder.isLoaded) glideDecoder.loadFromAssets(this)
+            val list = glideDecoder.suggestPrefix(prefix, 3)
+            keyboardView.post {
+                if (getCurrentWordPrefix() == prefix && lastGlidedText == null) {
+                    if (list.isEmpty()) clearSuggestions() else showSuggestions(list)
+                }
+            }
+        }
+    }
+
+    private fun showSuggestions(items: List<String>) {
+        if (!::suggestionViews.isInitialized) return
+        for (i in suggestionViews.indices) {
+            suggestionViews[i].text = items.getOrElse(i) { "" }
+            suggestionViews[i].setTextColor(
+                getColor(if (i == 0) R.color.accent else R.color.text_primary)
+            )
+        }
+    }
+
+    private fun clearSuggestions() {
+        if (!::suggestionViews.isInitialized) return
+        suggestionViews.forEach { it.text = "" }
+    }
+
+    private fun updateDefaultHint() {
+        if (!::suggestionViews.isInitialized) return
+        suggestionViews[0].text = ""
+        suggestionViews[1].text = "Glide or tap mic"
+        suggestionViews[1].setTextColor(getColor(R.color.text_secondary))
+        suggestionViews[2].text = ""
+    }
+
+    private fun shouldAutoCap(before: String): Boolean {
+        if (!prefs.autoCapEnabled || isPasswordField) return false
+        val trimmed = before.trimEnd()
+        if (trimmed.isEmpty()) return true
+        return trimmed.endsWith(".") || trimmed.endsWith("!") || trimmed.endsWith("?") || before.endsWith("\n")
+    }
+
+    private fun updateAutoShift() {
+        if (!::keyboardView.isInitialized || keyboardView.shiftState == KeyboardView.ShiftState.LOCKED) return
+        val before = currentInputConnection?.getTextBeforeCursor(8, 0)?.toString().orEmpty()
+        if (prefs.autoCapEnabled && !isPasswordField && shouldAutoCap(before)) {
+            keyboardView.shiftState = KeyboardView.ShiftState.ON
+        } else if (keyboardView.shiftState == KeyboardView.ShiftState.ON && before.isNotEmpty() && !before.last().isWhitespace()) {
+            keyboardView.shiftState = KeyboardView.ShiftState.OFF
+        }
+    }
+
+    // ---- TinyASR Voice Dictation ----
+
+    private fun hasMicPermission(): Boolean {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun startVoiceInput() {
+        if (isVoiceActive) {
+            stopVoiceInput()
+            return
+        }
+        if (!hasMicPermission()) {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(MainActivity.EXTRA_REQUEST_MIC, true)
+            }
+            startActivity(intent)
+            return
+        }
+
+        val ic = currentInputConnection
+        val before = ic?.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        voiceAddedLeadingSpace = before.isNotEmpty() && !before.last().isWhitespace()
+        voiceCommittedLen = 0
+        currentVoicePartial = ""
+        lastGlidedText = null
+        lastGlidedLength = 0
+
+        isVoiceActive = true
+        normalBar.visibility = View.GONE
+        voiceBar.visibility = View.VISIBLE
+        voiceStatusText.text = "Preparing…"
+        startStopPulse()
+
+        asrEngine.startListening(
+            lang = prefs.voiceLang,
+            beam = prefs.asrBeam,
+            listener = object : TinyAsrEngine.Listener {
+                override fun onStatus(message: String) {
+                    voiceStatusText.text = message
+                }
+
+                override fun onLevel(level: Float) {
+                    waveformView.pushLevel(level)
+                }
+
+                override fun onPartial(text: String) {
+                    currentVoicePartial = text
+                    voiceStatusText.text = if (text.isNotEmpty()) text else "Listening…"
+                    val conn = currentInputConnection ?: return
+                    val lead = if (voiceCommittedLen == 0 && voiceAddedLeadingSpace) " " else if (voiceCommittedLen > 0) " " else ""
+                    conn.setComposingText("$lead$text", 1)
+                }
+
+                override fun onCommit(text: String) {
+                    currentVoicePartial = ""
+                    val conn = currentInputConnection ?: return
+                    val lead = if (voiceCommittedLen == 0 && voiceAddedLeadingSpace) " " else if (voiceCommittedLen > 0) " " else ""
+                    val out = "$lead$text"
+                    conn.commitText(out, 1)
+                    voiceCommittedLen += out.length
+                    voiceStatusText.text = text
+                }
+
+                override fun onReplace(text: String) {
+                    currentVoicePartial = ""
+                    val conn = currentInputConnection ?: return
+                    conn.finishComposingText()
+                    if (voiceCommittedLen > 0) {
+                        conn.deleteSurroundingText(voiceCommittedLen, 0)
+                    }
+                    val lead = if (voiceAddedLeadingSpace) " " else ""
+                    val out = "$lead$text"
+                    conn.commitText(out, 1)
+                    voiceCommittedLen = out.length
+                }
+
+                override fun onError(message: String) {
+                    voiceStatusText.text = message
+                    currentInputConnection?.finishComposingText()
+                }
+
+                override fun onStopped() {
+                    val conn = currentInputConnection
+                    if (currentVoicePartial.isNotEmpty() && conn != null) {
+                        conn.finishComposingText()
+                        currentVoicePartial = ""
+                    } else {
+                        conn?.finishComposingText()
+                    }
+                    stopPulse()
+                    isVoiceActive = false
+                    voiceBar.visibility = View.GONE
+                    normalBar.visibility = View.VISIBLE
+                    updateAutoShift()
+                    updateDefaultHint()
+                }
+            }
+        )
+    }
+
+    private fun stopVoiceInput() {
+        asrEngine.stopListening()
+        voiceStatusText.text = "Finalizing…"
+    }
+
+    private fun startStopPulse() {
+        pulseAnimator?.cancel()
+        pulseAnimator = ValueAnimator.ofFloat(1f, 0.88f, 1f).apply {
+            duration = 950L
+            repeatCount = ValueAnimator.INFINITE
+            addUpdateListener {
+                val s = it.animatedValue as Float
+                voiceStopButton.scaleX = s
+                voiceStopButton.scaleY = s
+            }
+            start()
+        }
+    }
+
+    private fun stopPulse() {
+        pulseAnimator?.cancel()
+        pulseAnimator = null
+        voiceStopButton.scaleX = 1f
+        voiceStopButton.scaleY = 1f
+    }
+
+    private fun dp(v: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
+
+    /** Minimal 9-bar animated microphone waveform view. */
+    private class WaveformView(context: android.content.Context, color: Int) : View(context) {
+        private val bars = FloatArray(9) { 0.14f }
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+        private val rect = RectF()
+
+        fun pushLevel(level: Float) {
+            for (i in 0 until bars.lastIndex) {
+                bars[i] = bars[i + 1]
+            }
+            val jitter = 0.72f + (System.nanoTime() % 35) / 100f
+            bars[bars.lastIndex] = (0.14f + level * 0.86f * jitter).coerceIn(0.14f, 1f)
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val gap = w / bars.size
+            val bw = gap * 0.55f
+            for (i in bars.indices) {
+                val bh = (bars[i] * h).coerceAtLeast(bw)
+                val cx = i * gap + gap * 0.5f
+                val top = (h - bh) * 0.5f
+                rect.set(cx - bw * 0.5f, top, cx + bw * 0.5f, top + bh)
+                canvas.drawRoundRect(rect, bw * 0.5f, bw * 0.5f, paint)
+            }
+        }
+    }
+}
