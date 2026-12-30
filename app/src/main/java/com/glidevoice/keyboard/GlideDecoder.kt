@@ -33,6 +33,7 @@ class GlideDecoder {
 
     private var words: Array<String> = emptyArray()
     private var wordRank: HashMap<String, Int> = HashMap(25000)
+    private var customPreferred: LinkedHashMap<String, String> = LinkedHashMap()
     private var entries: Array<WordEntry> = emptyArray()
     private var buckets: Array<IntArray> = emptyArray()
     private var rawWords: ArrayList<Pair<String, Long>> = ArrayList()
@@ -107,6 +108,22 @@ class GlideDecoder {
     }
 
     @Synchronized
+    fun setCustomWords(list: List<String>) {
+        val next = LinkedHashMap<String, String>(list.size)
+        for (w in list) {
+            val trimmed = w.trim()
+            if (trimmed.isNotEmpty()) {
+                next[trimmed.lowercase()] = trimmed
+            }
+        }
+        if (next == customPreferred) return
+        customPreferred = next
+        if (rawWords.isNotEmpty()) {
+            rebuildIndex()
+        }
+    }
+
+    @Synchronized
     private fun rebuildIndex() {
         val list = rawWords
         if (list.isEmpty()) return
@@ -114,28 +131,23 @@ class GlideDecoder {
         val maxFreq = list[0].second.toDouble().coerceAtLeast(10.0)
         val logMax = ln(maxFreq)
         val tmpBuckets = Array(26 * 26) { ArrayList<Int>(16) }
-        val built = ArrayList<WordEntry>(list.size)
+        val built = ArrayList<WordEntry>(list.size + customPreferred.size)
 
-        for (idx in list.indices) {
-            val (w, count) = list[idx]
-            if (w.isEmpty()) continue
-            val first = w[0] - 'a'
-            val last = w[w.length - 1] - 'a'
-            if (first !in 0..25 || last !in 0..25) continue
+        fun addEntry(displayWord: String, lowerWord: String, freqBonus: Float) {
+            if (lowerWord.isEmpty() || !lowerWord.all { it in 'a'..'z' }) return
+            val first = lowerWord[0] - 'a'
+            val last = lowerWord[lowerWord.length - 1] - 'a'
+            if (first !in 0..25 || last !in 0..25) return
 
-            // Collapse adjacent duplicates for gesture shape (e.g. "hello" -> "helo")
-            val dedup = StringBuilder(w.length)
+            val dedup = StringBuilder(lowerWord.length)
             var prev = '\u0000'
-            for (ch in w) {
+            for (ch in lowerWord) {
                 if (ch != prev) {
                     dedup.append(ch)
                     prev = ch
                 }
             }
-            if (dedup.length < 2) {
-                // Single-letter words ("a", "i") shouldn't be returned from glides
-                continue
-            }
+            if (dedup.length < 2) return
 
             val rawPts = FloatArray(dedup.length * 2)
             for (i in dedup.indices) {
@@ -147,14 +159,10 @@ class GlideDecoder {
             val len = polylineLength(rawPts)
             val ideal = resample(rawPts, SAMPLES)
             val centered = centerPath(ideal)
-            val logNorm = (ln(count.toDouble().coerceAtLeast(1.0)) / logMax).toFloat().coerceIn(0f, 1f)
-            // Higher frequency => lower score penalty (more favored)
-            val freqBonus = logNorm
-
             val entryIdx = built.size
             built.add(
                 WordEntry(
-                    word = w,
+                    word = displayWord,
                     freqBonus = freqBonus,
                     first = first,
                     last = last,
@@ -167,77 +175,144 @@ class GlideDecoder {
             tmpBuckets[first * 26 + last].add(entryIdx)
         }
 
+        // Custom dictionary words come first with a strong priority boost
+        for ((lower, preferred) in customPreferred) {
+            addEntry(preferred, lower, 0.96f)
+        }
+
+        for (idx in list.indices) {
+            val (w, count) = list[idx]
+            if (w.isEmpty() || customPreferred.containsKey(w)) continue
+            val logNorm = (ln(count.toDouble().coerceAtLeast(1.0)) / logMax).toFloat().coerceIn(0f, 1f)
+            addEntry(w, w, logNorm)
+        }
+
         entries = built.toTypedArray()
         buckets = Array(26 * 26) { tmpBuckets[it].toIntArray() }
     }
 
     fun isKnownWord(word: String): Boolean {
         if (!isLoaded || word.isEmpty()) return true
-        return wordRank.containsKey(word.lowercase())
+        val lower = word.lowercase()
+        return customPreferred.containsKey(lower) || wordRank.containsKey(lower)
     }
 
     /**
-     * Suggest top prefix completions (plus 1-edit spell-check corrections when mistyped).
-     * Pair second boolean indicates whether the first suggestion is a spell correction.
+     * Suggest top prefix completions (prioritizing Custom Dictionary words) plus
+     * 1-edit spell-check corrections when mistyped.
+     *
+     * Returns (suggestions, isUnknownWordAtFirstSlot).
+     * When the word is unknown, slot 0 is the exact typed word so 1 tap keeps AND saves it
+     * to the Custom Dictionary, while slots 1..2 offer spell corrections.
      */
     fun suggestForTyping(prefix: String, spellCheck: Boolean, limit: Int = 3): Pair<List<String>, Boolean> {
         if (!isLoaded || prefix.isEmpty()) return emptyList<String>() to false
         val p = prefix.lowercase()
         val prefixes = ArrayList<String>(limit)
+        val seen = HashSet<String>()
         var exact: String? = null
-        for (w in words) {
-            if (w == p) {
-                exact = w
+
+        // 1. Custom dictionary matches always get top priority with preferred casing
+        for ((lower, preferred) in customPreferred) {
+            if (lower == p) {
+                exact = preferred
                 continue
             }
-            if (w.startsWith(p)) {
-                prefixes.add(w)
+            if (lower.startsWith(p) && seen.add(lower)) {
+                prefixes.add(preferred)
                 if (prefixes.size >= limit) break
             }
         }
-        if (exact != null && prefixes.size < limit) {
-            prefixes.add(0, exact)
+
+        // 2. Built-in 25k dictionary matches
+        if (prefixes.size < limit || exact == null) {
+            for (w in words) {
+                if (w == p) {
+                    if (exact == null) exact = w
+                    continue
+                }
+                if (prefixes.size < limit && w.startsWith(p) && seen.add(w)) {
+                    prefixes.add(w)
+                }
+                if (prefixes.size >= limit && exact != null) break
+            }
         }
 
-        if (spellCheck && p.length >= 2 && exact == null) {
-            val corrections = findEdit1Candidates(p, limit)
-            if (corrections.isNotEmpty() && (prefixes.isEmpty() || p.length >= 3)) {
+        if (exact != null) {
+            val out = ArrayList<String>(limit)
+            out.add(exact)
+            for (w in prefixes) {
+                if (out.size >= limit) break
+                out.add(w)
+            }
+            return out to false
+        }
+
+        // 3. Unknown word: offer exact word (1-tap saves to Custom Dictionary!) + spell corrections
+        if (spellCheck && p.length >= 2) {
+            val commonFix = COMMON_TYPOS[p]
+            val corrections = ArrayList<String>(limit)
+            if (commonFix != null) corrections.add(commonFix)
+            findEdit1Candidates(p, limit).forEach {
+                if (it !in corrections) corrections.add(it)
+            }
+            if (corrections.isNotEmpty()) {
                 val merged = ArrayList<String>(limit)
-                merged.add(corrections[0])
-                for (c in prefixes) {
-                    if (merged.size >= limit) break
-                    if (c !in merged) merged.add(c)
-                }
+                // Always include the user's exact word so names like "Manni" can be kept & saved in 1 tap
+                merged.add(prefix)
                 for (c in corrections) {
                     if (merged.size >= limit) break
-                    if (c !in merged) merged.add(c)
+                    if (c.lowercase() != p) merged.add(c)
+                }
+                for (c in prefixes) {
+                    if (merged.size >= limit) break
+                    if (merged.none { it.equals(c, ignoreCase = true) }) merged.add(c)
                 }
                 return merged to true
             }
         }
-        val out = if (prefixes.size > limit) prefixes.subList(0, limit) else prefixes
-        return out to false
+        val out = if (prefixes.isNotEmpty()) {
+            prefixes.take(limit)
+        } else {
+            listOf(prefix)
+        }
+        return out to (prefixes.isEmpty() && p.length >= 2)
     }
 
     /**
-     * Return a high-confidence 1-edit auto-correction for a mistyped word, preserving case,
-     * or null if the word is known or no confident correction exists.
+     * Return a high-confidence auto-correction for a mistyped word, preserving case,
+     * or null if the word is in the Custom Dictionary, is a known word, looks like a
+     * capitalized proper noun, or has no confident correction.
      */
-    fun autoCorrect(word: String): String? {
+    fun autoCorrect(word: String, isStartOfSentence: Boolean = false): String? {
         if (!isLoaded || word.length < 2) return null
         if (!word.all { it in 'a'..'z' || it in 'A'..'Z' }) return null
         val lower = word.lowercase()
+        // Never touch user's Custom Dictionary words!
+        if (customPreferred.containsKey(lower)) return null
+
+        // Catch ultra-common noisy typos (like "te" -> "the", "adn" -> "and")
+        val common = COMMON_TYPOS[lower]
+        if (common != null) {
+            return applyCase(word, common)
+        }
+
         if (wordRank.containsKey(lower)) return null
+
+        // Protect capitalized proper nouns typed mid-sentence (e.g. "Manni", "Sairam", "Sungam")
+        val isCapitalized = word[0].isUpperCase() && word.drop(1).all { it.isLowerCase() }
+        if (isCapitalized && !isStartOfSentence) return null
 
         val best = findEdit1Candidates(lower, 1).firstOrNull() ?: return null
         val rank = wordRank[best] ?: return null
-        // Only auto-correct into reasonably common words (avoid mangling rare names/slang)
         if (rank > 15000) return null
-        return when {
-            word.all { it.isUpperCase() } -> best.uppercase()
-            word[0].isUpperCase() -> best.replaceFirstChar { it.uppercaseChar() }
-            else -> best
-        }
+        return applyCase(word, best)
+    }
+
+    private fun applyCase(orig: String, replacement: String): String = when {
+        orig.length > 1 && orig.all { it.isUpperCase() } -> replacement.uppercase()
+        orig[0].isUpperCase() -> replacement.replaceFirstChar { it.uppercaseChar() }
+        else -> replacement
     }
 
     private fun findEdit1Candidates(word: String, limit: Int): List<String> {
@@ -526,5 +601,52 @@ class GlideDecoder {
             }
             return sum / count
         }
+
+        private val COMMON_TYPOS: Map<String, String> = mapOf(
+            "te" to "the",
+            "teh" to "the",
+            "hte" to "the",
+            "adn" to "and",
+            "nad" to "and",
+            "taht" to "that",
+            "thta" to "that",
+            "wiht" to "with",
+            "wtih" to "with",
+            "waht" to "what",
+            "whta" to "what",
+            "yuo" to "you",
+            "oyou" to "you",
+            "jsut" to "just",
+            "hwo" to "how",
+            "becuase" to "because",
+            "beacuse" to "because",
+            "recieve" to "receive",
+            "seperate" to "separate",
+            "definately" to "definitely",
+            "wich" to "which",
+            "thier" to "their",
+            "occured" to "occurred",
+            "untill" to "until",
+            "writting" to "writing",
+            "goverment" to "government",
+            "enviroment" to "environment",
+            "accomodate" to "accommodate",
+            "tihs" to "this",
+            "tiem" to "time",
+            "fo" to "of",
+            "ot" to "to",
+            "si" to "is",
+            "yu" to "you",
+            "dont" to "don't",
+            "cant" to "can't",
+            "wont" to "won't",
+            "didnt" to "didn't",
+            "isnt" to "isn't",
+            "wasnt" to "wasn't",
+            "hasnt" to "hasn't",
+            "havent" to "haven't",
+            "youre" to "you're",
+            "theyre" to "they're"
+        )
     }
 }

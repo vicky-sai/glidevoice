@@ -45,4 +45,9 @@ class Prefs(context: Context) {
     var voiceLang: String
         get() = sp.getString("voice_lang", "en") ?: "en"
         set(v) = sp.edit().putString("voice_lang", v).apply()
+
+    /** Incremented whenever the custom dictionary changes so the IME reloads immediately. */
+    var customDictVersion: Int
+        get() = sp.getInt("custom_dict_version", 0)
+        set(v) = sp.edit().putInt("custom_dict_version", v).apply()
 }

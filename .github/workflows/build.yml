@@ -53,25 +53,25 @@ jobs:
       - name: Build Release APK
         run: |
           gradle assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk GlideVoice-1.2.0-arm64.apk
-          ls -lh GlideVoice-1.2.0-arm64.apk
+          cp app/build/outputs/apk/release/app-release.apk GlideVoice-1.3.0-arm64.apk
+          ls -lh GlideVoice-1.3.0-arm64.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GlideVoice-1.2.0-arm64
-          path: GlideVoice-1.2.0-arm64.apk
+          name: GlideVoice-1.3.0-arm64
+          path: GlideVoice-1.3.0-arm64.apk
 
       - name: Publish GitHub Release with direct APK download
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.2.0"
+          TAG="v1.3.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" GlideVoice-1.2.0-arm64.apk --clobber
+            gh release upload "$TAG" GlideVoice-1.3.0-arm64.apk --clobber
           else
-            gh release create "$TAG" GlideVoice-1.2.0-arm64.apk \
-              --title "GlideVoice v1.2.0 (Auto-Cap, Emoji, Spell Check & Nav Bar Fix)" \
-              --notes "Includes: bulletproof 3-button/gesture navigation bar clearance, reliable auto-capitalize first word (with Settings toggle), Emoji picker button right inside ?123 in place of comma (4 categories, ABC return & backspace), and offline 25k-word spell check & auto-correct (with Settings toggle and 1-tap Backspace undo). Built with AGP 9.5.3, Gradle 9.9.4, Android 17 (API 37), NDK r30 LTS, 16 KB page alignment, and 100% offline Telegram TinyASR." \
+            gh release create "$TAG" GlideVoice-1.3.0-arm64.apk \
+              --title "GlideVoice v1.3.0 (Custom Dictionary, Next-Word Prediction & Continuous Emoji)" \
+              --notes "Includes: Custom Dictionary manager in Settings (plus 1-tap save from suggestion bar, auto-learn on auto-correct undo, glide support, and proper-noun protection for names like Manni), intelligent on-device Next-Word Prediction (personal learned bigrams + everyday English pairs), common typo fixes (like te→the), and continuous scrolling Emoji Picker with ~500 emojis across 7 auto-highlighted categories." \
               --latest
           fi

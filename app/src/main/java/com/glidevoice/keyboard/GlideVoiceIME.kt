@@ -36,8 +36,12 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
 
     private lateinit var prefs: Prefs
     private lateinit var glideDecoder: GlideDecoder
+    private lateinit var customDict: CustomDictionary
+    private lateinit var predictor: NextWordPredictor
     private lateinit var asrEngine: TinyAsrEngine
     private val decodeExecutor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var loadedCustomDictVersion = -1
 
     private lateinit var keyboardContainer: FrameLayout
     private lateinit var keyboardView: KeyboardView
@@ -55,6 +59,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
     private var lastGlidedLength = 0
     private var lastAutoCorrectedOrig: String? = null
     private var lastAutoCorrectedInserted: String? = null
+    private var lastUnknownWordInStrip: String? = null
     private var isVoiceActive = false
     private var voiceCommittedLen = 0
     private var voiceAddedLeadingSpace = false
@@ -67,10 +72,16 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         super.onCreate()
         prefs = Prefs(this)
         glideDecoder = GlideDecoder()
+        customDict = CustomDictionary(this)
+        predictor = NextWordPredictor(this)
         asrEngine = TinyAsrEngine(this)
 
-        // Load tiny 25k English dictionary immediately on background thread
+        // Load tiny 25k English dictionary, custom words, and learned bigrams on background thread
         decodeExecutor.execute {
+            val savedWords = customDict.load()
+            loadedCustomDictVersion = prefs.customDictVersion
+            predictor.load()
+            glideDecoder.setCustomWords(savedWords)
             glideDecoder.loadFromAssets(this)
         }
     }
@@ -381,6 +392,8 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         lastGlidedLength = 0
         lastAutoCorrectedOrig = null
         lastAutoCorrectedInserted = null
+        lastUnknownWordInStrip = null
+        syncCustomDictionaryIfChanged()
         styleNavBar()
         imeRootView?.let { r ->
             r.requestApplyInsets()
@@ -388,6 +401,17 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         }
         updateAutoShift()
         updateSuggestionsForCursor()
+    }
+
+    private fun syncCustomDictionaryIfChanged() {
+        val currentVersion = prefs.customDictVersion
+        if (currentVersion != loadedCustomDictVersion) {
+            decodeExecutor.execute {
+                val words = customDict.load()
+                loadedCustomDictVersion = prefs.customDictVersion
+                glideDecoder.setCustomWords(words)
+            }
+        }
     }
 
     override fun onUpdateSelection(
@@ -410,6 +434,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         if (isVoiceActive) {
             stopVoiceInput()
         }
+        decodeExecutor.execute { predictor.saveIfDirty() }
         super.onFinishInputView(finishingInput)
     }
 
@@ -423,6 +448,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
 
     override fun onDestroy() {
         pulseAnimator?.cancel()
+        predictor.saveIfDirty()
         asrEngine.shutdown()
         decodeExecutor.shutdown()
         super.onDestroy()
@@ -480,9 +506,18 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
             val orig = lastAutoCorrectedOrig!!
             val before = ic.getTextBeforeCursor(ins.length, 0)?.toString()
             if (before == ins) {
-                // Classic Gboard undo: single Backspace reverts auto-corrected word back to original
+                // Classic Gboard undo: single Backspace reverts auto-correct AND learns the word in Custom Dictionary!
                 ic.deleteSurroundingText(ins.length, 0)
                 ic.commitText(orig, 1)
+                if (!isPasswordField && !isEmailOrUriField) {
+                    decodeExecutor.execute {
+                        val added = customDict.add(orig, prefs)
+                        if (added.isNotEmpty()) {
+                            loadedCustomDictVersion = prefs.customDictVersion
+                            glideDecoder.setCustomWords(customDict.getAll())
+                        }
+                    }
+                }
                 lastAutoCorrectedOrig = null
                 lastAutoCorrectedInserted = null
                 updateAutoShift()
@@ -559,9 +594,17 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
                 return
             }
         }
-        val corrected = maybeAutoCorrectBeforeDelimiter(ic, " ")
+        val typedWord = getCurrentWordPrefix()
+        val correctedWord = maybeAutoCorrectBeforeDelimiter(ic, " ")
+        val finalWord = correctedWord ?: typedWord
+        if (!isPasswordField && !isEmailOrUriField && finalWord.isNotEmpty()) {
+            val prev = getPreviousCompletedWord(ic, skipTrailingWordLen = finalWord.length)
+            decodeExecutor.execute {
+                predictor.learn(prev, finalWord)
+            }
+        }
         ic.commitText(" ", 1)
-        if (!corrected) {
+        if (correctedWord == null) {
             lastAutoCorrectedOrig = null
             lastAutoCorrectedInserted = null
         }
@@ -573,19 +616,23 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
     private fun maybeAutoCorrectBeforeDelimiter(
         ic: android.view.inputmethod.InputConnection,
         delimiter: String
-    ): Boolean {
+    ): String? {
         if (!prefs.spellCheckEnabled || isPasswordField || isEmailOrUriField || !glideDecoder.isLoaded) {
-            return false
+            return null
         }
         val word = getCurrentWordPrefix()
-        if (word.length < 2) return false
-        val fixed = glideDecoder.autoCorrect(word) ?: return false
-        if (fixed == word) return false
+        if (word.length < 2) return null
+        val beforeWord = ic.getTextBeforeCursor(word.length + 6, 0)?.toString().orEmpty().dropLast(word.length)
+        val isSentenceStart = beforeWord.trimEnd().let {
+            it.isEmpty() || it.endsWith(".") || it.endsWith("!") || it.endsWith("?") || beforeWord.endsWith("\n")
+        }
+        val fixed = glideDecoder.autoCorrect(word, isStartOfSentence = isSentenceStart) ?: return null
+        if (fixed == word) return null
         ic.deleteSurroundingText(word.length, 0)
         ic.commitText(fixed, 1)
         lastAutoCorrectedOrig = word
         lastAutoCorrectedInserted = "$fixed$delimiter"
-        return true
+        return fixed
     }
 
     override fun onEnter() {
@@ -727,19 +774,51 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
                 return
             }
         }
-        // Prefix replacement
+        // Prefix replacement OR next-word insertion
         val prefix = getCurrentWordPrefix()
-        if (prefix.isNotEmpty()) {
-            ic.deleteSurroundingText(prefix.length, 0)
-            val cased = if (prefix[0].isUpperCase()) chosen.replaceFirstChar { it.uppercaseChar() } else chosen
-            ic.commitText("$cased ", 1)
+        val prevWord = if (prefix.isNotEmpty()) {
+            getPreviousCompletedWord(ic, skipTrailingWordLen = prefix.length)
         } else {
-            ic.commitText("$chosen ", 1)
+            getPreviousCompletedWord(ic, skipTrailingWordLen = 0)
         }
+        val committedWord: String
+        if (prefix.isNotEmpty()) {
+            // If user tapped their exact unknown word (e.g. "Manni"), save it to Custom Dictionary!
+            val tappedExactUnknown = lastUnknownWordInStrip != null && chosen == lastUnknownWordInStrip
+            ic.deleteSurroundingText(prefix.length, 0)
+            committedWord = if (tappedExactUnknown) {
+                chosen
+            } else if (prefix[0].isUpperCase()) {
+                chosen.replaceFirstChar { it.uppercaseChar() }
+            } else {
+                chosen
+            }
+            ic.commitText("$committedWord ", 1)
+            if (tappedExactUnknown && !isPasswordField && !isEmailOrUriField) {
+                decodeExecutor.execute {
+                    val added = customDict.add(committedWord, prefs)
+                    if (added.isNotEmpty()) {
+                        loadedCustomDictVersion = prefs.customDictVersion
+                        glideDecoder.setCustomWords(customDict.getAll())
+                    }
+                }
+            }
+        } else {
+            committedWord = chosen
+            ic.commitText("$committedWord ", 1)
+        }
+
+        if (!isPasswordField && !isEmailOrUriField && committedWord.isNotEmpty()) {
+            decodeExecutor.execute {
+                predictor.learn(prevWord, committedWord)
+            }
+        }
+
         lastGlidedText = null
         lastGlidedLength = 0
+        lastUnknownWordInStrip = null
         updateAutoShift()
-        updateDefaultHint()
+        updateSuggestionsForCursor()
     }
 
     private fun getCurrentWordPrefix(): String {
@@ -750,23 +829,55 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         return before.substring(i)
     }
 
+    private fun getPreviousCompletedWord(
+        ic: android.view.inputmethod.InputConnection,
+        skipTrailingWordLen: Int
+    ): String? {
+        val raw = ic.getTextBeforeCursor(skipTrailingWordLen + 48, 0)?.toString().orEmpty()
+        if (raw.length <= skipTrailingWordLen) return null
+        val before = raw.dropLast(skipTrailingWordLen)
+        var end = before.length
+        while (end > 0 && before[end - 1].isWhitespace()) end--
+        if (end == 0) return null
+        // Stop at sentence boundary (no cross-sentence prediction)
+        if (before[end - 1] in charArrayOf('.', '!', '?', '\n')) return null
+        var start = end
+        while (start > 0 && (before[start - 1].isLetter() || before[start - 1] == '\'')) start--
+        return if (start < end) before.substring(start, end) else null
+    }
+
     private fun updateSuggestionsForCursor() {
         if (isPasswordField || isVoiceActive) {
             clearSuggestions()
             return
         }
         if (lastGlidedText != null) return
+        val ic = currentInputConnection ?: return
         val prefix = getCurrentWordPrefix()
         if (prefix.isEmpty()) {
-            updateDefaultHint()
+            lastUnknownWordInStrip = null
+            val prevWord = getPreviousCompletedWord(ic, skipTrailingWordLen = 0)
+            if (prevWord != null) {
+                decodeExecutor.execute {
+                    val preds = predictor.predictNext(prevWord, 3)
+                    keyboardView.post {
+                        if (getCurrentWordPrefix().isEmpty() && lastGlidedText == null && !isVoiceActive) {
+                            if (preds.isEmpty()) updateDefaultHint() else showSuggestions(preds, highlightFirst = true)
+                        }
+                    }
+                }
+            } else {
+                updateDefaultHint()
+            }
             return
         }
         decodeExecutor.execute {
             if (!glideDecoder.isLoaded) glideDecoder.loadFromAssets(this)
-            val (list, isCorrection) = glideDecoder.suggestForTyping(prefix, prefs.spellCheckEnabled, 3)
+            val (list, isUnknownFirst) = glideDecoder.suggestForTyping(prefix, prefs.spellCheckEnabled, 3)
             keyboardView.post {
                 if (getCurrentWordPrefix() == prefix && lastGlidedText == null) {
-                    if (list.isEmpty()) clearSuggestions() else showSuggestions(list, highlightFirst = isCorrection)
+                    lastUnknownWordInStrip = if (isUnknownFirst) list.firstOrNull() else null
+                    if (list.isEmpty()) clearSuggestions() else showSuggestions(list, highlightFirst = true)
                 }
             }
         }

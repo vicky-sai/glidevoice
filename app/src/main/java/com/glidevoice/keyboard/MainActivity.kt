@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     }
 
     private lateinit var prefs: Prefs
+    private lateinit var customDict: CustomDictionary
     private lateinit var step1Btn: Button
     private lateinit var step2Btn: Button
     private lateinit var step3Btn: Button
@@ -40,10 +41,13 @@ class MainActivity : Activity() {
     private lateinit var heightBtn: Button
     private lateinit var langBtn: Button
     private lateinit var beamBtn: Button
+    private lateinit var dictCountLabel: TextView
+    private lateinit var dictChipsContainer: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        customDict = CustomDictionary(this)
         setContentView(buildUi())
 
         if (intent?.getBooleanExtra(EXTRA_REQUEST_MIC, false) == true) {
@@ -61,6 +65,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshStatuses()
+        refreshCustomDictChips()
     }
 
     override fun onRequestPermissionsResult(
@@ -223,9 +228,76 @@ class MainActivity : Activity() {
         }
         col.addView(settingsCard)
 
+        // Custom Dictionary Card
+        val dictCard = makeCard().apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(16f).toInt()
+        }
+        dictCard.addView(makeSectionTitle("Custom Dictionary"))
+        dictCountLabel = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(0, 0, 0, dp(10f).toInt())
+        }
+        dictCard.addView(dictCountLabel)
+
+        val addRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(12f).toInt())
+        }
+        val wordInput = EditText(this).apply {
+            hint = "Add word (e.g. Manni, Anna)"
+            isSingleLine = true
+            textSize = 14.5f
+            setTextColor(getColor(R.color.text_primary))
+            setHintTextColor(getColor(R.color.text_secondary))
+            background = GradientDrawable().apply {
+                setColor(getColor(R.color.bg_surface))
+                cornerRadius = dp(10f)
+            }
+            val hp = dp(12f).toInt()
+            val vp = dp(9f).toInt()
+            setPadding(hp, vp, hp, vp)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8f).toInt()
+            }
+        }
+        val addBtn = Button(this).apply {
+            text = "Add"
+            isAllCaps = false
+            textSize = 13.5f
+            setTextColor(0xFF0B1117.toInt())
+            background = GradientDrawable().apply {
+                setColor(getColor(R.color.accent))
+                cornerRadius = dp(10f)
+            }
+            setPadding(dp(16f).toInt(), dp(9f).toInt(), dp(16f).toInt(), dp(9f).toInt())
+            minHeight = 0
+            minimumHeight = 0
+            setOnClickListener {
+                val raw = wordInput.text?.toString().orEmpty()
+                if (raw.isNotBlank()) {
+                    customDict.add(raw, prefs)
+                    wordInput.text?.clear()
+                    refreshCustomDictChips()
+                }
+            }
+        }
+        addRow.addView(wordInput)
+        addRow.addView(addBtn)
+        dictCard.addView(addRow)
+
+        dictChipsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        dictCard.addView(dictChipsContainer)
+        col.addView(dictCard)
+
+        refreshCustomDictChips()
+
         // Footer
         col.addView(TextView(this).apply {
-            text = "v1.2.0 • 100% Offline • No Internet Permission • TinyASR"
+            text = "v1.3.0 • 100% Offline • No Internet Permission • TinyASR"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(getColor(R.color.text_secondary))
@@ -234,6 +306,68 @@ class MainActivity : Activity() {
 
         scroll.addView(col)
         return scroll
+    }
+
+    private fun refreshCustomDictChips() {
+        if (!::dictChipsContainer.isInitialized || !::dictCountLabel.isInitialized) return
+        val words = customDict.load()
+        dictChipsContainer.removeAllViews()
+        if (words.isEmpty()) {
+            dictCountLabel.text = "Add names or local words so auto-correct leaves them alone (you can also tap them in the suggestion bar to save)."
+            return
+        }
+        dictCountLabel.text = "${words.size} saved ${if (words.size == 1) "word" else "words"} — never auto-corrected & ready for glide typing"
+
+        // Simple wrapping rows of chips (3 chips per row max, zero extra dependencies)
+        var row: LinearLayout? = null
+        var rowChars = 0
+        for (word in words) {
+            if (row == null || rowChars + word.length > 26) {
+                row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        bottomMargin = dp(8f).toInt()
+                    }
+                }
+                dictChipsContainer.addView(row)
+                rowChars = 0
+            }
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply {
+                    setColor(getColor(R.color.accent_soft))
+                    cornerRadius = dp(18f)
+                }
+                setPadding(dp(12f).toInt(), dp(6f).toInt(), dp(10f).toInt(), dp(6f).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = dp(8f).toInt()
+                }
+                addView(TextView(this@MainActivity).apply {
+                    text = word
+                    textSize = 13.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(getColor(R.color.text_primary))
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "  ×"
+                    textSize = 14f
+                    setTextColor(getColor(R.color.text_secondary))
+                })
+                setOnClickListener {
+                    customDict.remove(word, prefs)
+                    refreshCustomDictChips()
+                }
+            }
+            row.addView(chip)
+            rowChars += word.length + 5
+        }
     }
 
     private fun heightLabel(scale: Float): String = when {
