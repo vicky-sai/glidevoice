@@ -36,15 +36,15 @@ class Prefs(context: Context) {
         get() = sp.getInt("asr_beam", 4)
         set(v) = sp.edit().putInt("asr_beam", v).apply()
 
-    /** Height multiplier: 0.90f (Compact), 1.0f (Normal), 1.14f (Tall). */
+    /** Height multiplier: 0.90f (Compact), 1.0f (Normal), 1.14f (Tall — default). */
     var heightScale: Float
-        get() = sp.getFloat("height_scale", 1.0f)
+        get() = sp.getFloat("height_scale", 1.14f)
         set(v) = sp.edit().putFloat("height_scale", v).apply()
 
-    /** Active language code inside en-es-it-pt.tzf ("en", "es", "it", "pt"). */
+    /** Active voice ASR language code: "en" (English) or "ta" (Tamil). */
     var voiceLang: String
-        get() = sp.getString("voice_lang", "en") ?: "en"
-        set(v) = sp.edit().putString("voice_lang", v).apply()
+        get() = if (sp.getString("voice_lang", "en") == "ta") "ta" else "en"
+        set(v) = sp.edit().putString("voice_lang", if (v == "ta") "ta" else "en").apply()
 
     /** Incremented whenever the custom dictionary changes so the IME reloads immediately. */
     var customDictVersion: Int

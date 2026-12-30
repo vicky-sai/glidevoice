@@ -216,8 +216,7 @@ class MainActivity : Activity() {
         }
 
         langBtn = makeCycleRow(settingsCard, "Voice language", langLabel(prefs.voiceLang)) {
-            val langs = listOf("en", "es", "it", "pt")
-            val next = langs[(langs.indexOf(prefs.voiceLang) + 1) % langs.size]
+            val next = if (prefs.voiceLang == "ta") "en" else "ta"
             prefs.voiceLang = next
             langBtn.text = langLabel(next)
         }
@@ -250,7 +249,7 @@ class MainActivity : Activity() {
 
         // Footer
         col.addView(TextView(this).apply {
-            text = "v1.3.3 • 100% Offline • No Internet Permission • TinyASR"
+            text = "v1.4.0 • 100% Offline • No Internet Permission • TinyASR"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(getColor(R.color.text_secondary))
@@ -332,12 +331,8 @@ class MainActivity : Activity() {
         else -> "Normal"
     }
 
-    private fun langLabel(code: String): String = when (code) {
-        "es" -> "Spanish"
-        "it" -> "Italian"
-        "pt" -> "Portuguese"
-        else -> "English"
-    }
+    private fun langLabel(code: String): String =
+        if (code == "ta") "Tamil" else "English"
 
     private fun makeCard(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL

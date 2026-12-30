@@ -5,9 +5,15 @@ PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ASSETS_DIR="$PROJECT_DIR/app/src/main/assets"
 mkdir -p "$ASSETS_DIR"
 
-echo "==> Downloading TinyASR English/Spanish/Italian/Portuguese model (~30.7 MiB)..."
-curl -fSL -o "$ASSETS_DIR/en-es-it-pt.tzf.gz" \
-  "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/en-es-it-pt.tzf.gz"
+rm -f "$ASSETS_DIR/en-es-it-pt.tzf.gz"
+
+echo "==> Downloading TinyASR English model pack (en-ru-uk.tzf.gz, ~31.8 MiB)..."
+curl -fSL -o "$ASSETS_DIR/en-ru-uk.tzf.gz" \
+  "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/en-ru-uk.tzf.gz"
+
+echo "==> Downloading TinyASR Tamil model pack (ta-te-kn-ml.tzf.gz, ~36.9 MiB)..."
+curl -fSL -o "$ASSETS_DIR/ta-te-kn-ml.tzf.gz" \
+  "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/ta-te-kn-ml.tzf.gz"
 
 echo "==> Downloading Silero VAD model (~1.9 MiB)..."
 curl -fSL -o "$ASSETS_DIR/silero_vad.onnx.gz" \

@@ -53,25 +53,29 @@ jobs:
       - name: Build Release APK
         run: |
           gradle assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk GlideVoice-1.3.3-arm64.apk
-          ls -lh GlideVoice-1.3.3-arm64.apk
+          cp app/build/outputs/apk/release/app-release.apk GlideVoice-1.4.0-arm64.apk
+          ls -lh GlideVoice-1.4.0-arm64.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GlideVoice-1.3.3-arm64
-          path: GlideVoice-1.3.3-arm64.apk
+          name: GlideVoice-1.4.0-arm64
+          path: GlideVoice-1.4.0-arm64.apk
 
       - name: Publish GitHub Release with direct APK download
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.3.3"
+          TAG="v1.4.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" GlideVoice-1.3.3-arm64.apk --clobber
+            gh release upload "$TAG" GlideVoice-1.4.0-arm64.apk --clobber
           else
-            gh release create "$TAG" GlideVoice-1.3.3-arm64.apk \
-              --title "GlideVoice v1.3.3 (Hotfix: Keyboard Docked at Bottom + Unclipped Popups)" \
-              --notes "Fixes the v1.3.2 bug where the keyboard attached to the top of the screen due to popupOverlay expanding the IME FrameLayout height to full screen. Now measures rootFrame and popupOverlay strictly to the keyboard's exact wrapped height so it stays docked right above the navigation bar while top-row popups still float cleanly over the suggestions strip." \
+            gh release create "$TAG" GlideVoice-1.4.0-arm64.apk \
+              --title "GlideVoice v1.4.0 (English + Tamil ASR, Alpha Reset, Tall Default & Gboard Spatial/Kinematic Engine)" \
+              --notes "- Always reopens in Alphabets mode (resets ?123 / symbols / emoji on hide, finish, and reopen)
+- Voice ASR switched to English (en-ru-uk) and Tamil (ta-te-kn-ml) only — long-press Spacebar toggles English/தமிழ்
+- Tall keyboard height set as the new default
+- Start-of-typing suggestion strip shows quick Emoji and toast-free Clipboard paste icons (automatically switches to suggestions/next-word predictions once typing starts)
+- Gboard-inspired spatial & kinematic engine: 2D Gaussian probability clouds per key, on-device personalized touch-offset adaptation, velocity & curvature-weighted glide decoding, bigram language-model context fusion, and smooth Catmull-Rom cubic Bezier glide trails" \
               --latest
           fi

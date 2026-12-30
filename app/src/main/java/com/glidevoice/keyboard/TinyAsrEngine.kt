@@ -42,6 +42,9 @@ class TinyAsrEngine(private val context: Context) {
     private var modelsHandle: Long = 0L
 
     @Volatile
+    private var loadedPack: String? = null
+
+    @Volatile
     private var modelsLoading: Boolean = false
 
     private val recording = AtomicBoolean(false)
@@ -53,11 +56,15 @@ class TinyAsrEngine(private val context: Context) {
     val isModelLoaded: Boolean
         get() = modelsHandle != 0L
 
-    fun warmUpAsync() {
-        if (modelsHandle != 0L || modelsLoading) return
+    private fun packForLang(lang: String): String =
+        if (lang == "ta") "ta-te-kn-ml.tzf" else "en-ru-uk.tzf"
+
+    fun warmUpAsync(lang: String = "en") {
+        val pack = packForLang(lang)
+        if ((modelsHandle != 0L && loadedPack == pack) || modelsLoading) return
         worker.execute {
             try {
-                ensureModelsLoaded(null)
+                ensureModelsLoaded(lang, null)
             } catch (_: Exception) {
                 // Will report cleanly when user taps mic
             }
@@ -67,6 +74,7 @@ class TinyAsrEngine(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun startListening(lang: String, beam: Int, listener: Listener) {
         if (recording.get()) return
+        val activeLang = if (lang == "ta") "ta" else "en"
         recording.set(true)
         mainHandler.post { listener.onStatus("Preparing…") }
 
@@ -75,11 +83,11 @@ class TinyAsrEngine(private val context: Context) {
             var record: AudioRecord? = null
             try {
                 if (!recording.get()) return@execute
-                ensureModelsLoaded(listener)
+                ensureModelsLoaded(activeLang, listener)
                 if (!recording.get()) return@execute
 
                 nativePinBigCores()
-                sessionHandle = nativeSessionNew(modelsHandle, lang, beam, /* lowCpu = */ false)
+                sessionHandle = nativeSessionNew(modelsHandle, activeLang, beam, /* lowCpu = */ false)
                 if (sessionHandle == 0L) {
                     throw RuntimeException("Could not start ASR session")
                 }
@@ -104,7 +112,7 @@ class TinyAsrEngine(private val context: Context) {
                 val pcm16 = ShortArray(bufSamples)
                 val pcmF32 = FloatArray(bufSamples)
                 record.startRecording()
-                mainHandler.post { listener.onStatus("Listening…") }
+                mainHandler.post { listener.onStatus("Listening (${if (activeLang == "ta") "தமிழ்" else "English"})…") }
 
                 while (recording.get()) {
                     val read = record.read(pcm16, 0, pcm16.size)
@@ -164,25 +172,42 @@ class TinyAsrEngine(private val context: Context) {
         worker.execute {
             val h = modelsHandle
             modelsHandle = 0L
+            loadedPack = null
             if (h != 0L) {
                 nativeFreeModels(h)
             }
         }
     }
 
-    private fun ensureModelsLoaded(listener: Listener?) {
-        if (modelsHandle != 0L) return
+    private fun ensureModelsLoaded(lang: String, listener: Listener?) {
+        val pack = packForLang(lang)
+        if (modelsHandle != 0L && loadedPack == pack) return
         modelsLoading = true
         try {
+            // Free previous language pack so peak RAM stays ~120 MiB
+            if (modelsHandle != 0L) {
+                val old = modelsHandle
+                modelsHandle = 0L
+                loadedPack = null
+                nativeFreeModels(old)
+            }
+
             val dir = File(context.filesDir, "models")
             if (!dir.exists()) dir.mkdirs()
 
-            val asrFile = File(dir, "en-es-it-pt.tzf")
+            // Remove legacy EN/ES/IT/PT pack if present from older versions
+            val legacy = File(dir, "en-es-it-pt.tzf")
+            if (legacy.exists()) legacy.delete()
+
+            val asrFile = File(dir, pack)
             val vadFile = File(dir, "silero_vad.onnx")
 
             if (!asrFile.exists() || asrFile.length() < 10_000_000L) {
-                listener?.let { mainHandler.post { it.onStatus("Unpacking voice model…") } }
-                copyAsset("en-es-it-pt.tzf", asrFile)
+                listener?.let {
+                    val label = if (lang == "ta") "Tamil" else "English"
+                    mainHandler.post { it.onStatus("Unpacking $label voice model…") }
+                }
+                copyAsset(pack, asrFile)
             }
             if (!vadFile.exists() || vadFile.length() < 500_000L) {
                 copyAsset("silero_vad.onnx", vadFile)
@@ -194,6 +219,7 @@ class TinyAsrEngine(private val context: Context) {
                 throw RuntimeException("Failed to load TinyASR model")
             }
             modelsHandle = h
+            loadedPack = pack
         } finally {
             modelsLoading = false
         }

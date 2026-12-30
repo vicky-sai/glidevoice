@@ -2,6 +2,8 @@ package com.glidevoice.keyboard
 
 import android.Manifest
 import android.animation.ValueAnimator
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -25,12 +27,13 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.io.File
 import java.util.concurrent.Executors
 
 /**
  * Lightweight Android InputMethodService pairing:
- * 1. Fast Canvas tap + glide typing (25k English frequency dictionary)
- * 2. Offline Telegram TinyASR live voice dictation (zero network permission)
+ * 1. Fast Canvas tap + glide typing (25k English frequency dictionary + Gboard-style spatial/kinematic model)
+ * 2. Offline Telegram TinyASR live voice dictation (English & Tamil, zero network permission)
  */
 class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
 
@@ -40,6 +43,8 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
     private lateinit var predictor: NextWordPredictor
     private lateinit var asrEngine: TinyAsrEngine
     private val decodeExecutor = Executors.newSingleThreadExecutor()
+    private val touchOffsetsFile: File
+        get() = File(filesDir, "touch_offsets.txt")
     @Volatile
     private var loadedCustomDictVersion = -1
 
@@ -47,6 +52,9 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
     private lateinit var keyboardView: KeyboardView
     private var emojiPickerView: EmojiPickerView? = null
     private lateinit var normalBar: LinearLayout
+    private lateinit var chipsContainer: LinearLayout
+    private lateinit var startActionsBar: LinearLayout
+    private lateinit var stripClipboardBtn: ImageView
     private lateinit var voiceBar: LinearLayout
     private lateinit var suggestionViews: Array<TextView>
     private lateinit var micButton: ImageView
@@ -60,6 +68,8 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
     private var lastAutoCorrectedOrig: String? = null
     private var lastAutoCorrectedInserted: String? = null
     private var lastUnknownWordInStrip: String? = null
+    private val currentWordTapX = ArrayList<Float>(24)
+    private val currentWordTapY = ArrayList<Float>(24)
     private var isVoiceActive = false
     private var voiceCommittedLen = 0
     private var voiceAddedLeadingSpace = false
@@ -76,11 +86,12 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         predictor = NextWordPredictor(this)
         asrEngine = TinyAsrEngine(this)
 
-        // Load tiny 25k English dictionary, custom words, and learned bigrams on background thread
+        // Load tiny 25k English dictionary, custom words, learned bigrams, and personal touch offsets
         decodeExecutor.execute {
             val savedWords = customDict.load()
             loadedCustomDictVersion = prefs.customDictVersion
             predictor.load()
+            glideDecoder.loadTouchOffsets(touchOffsetsFile)
             glideDecoder.setCustomWords(savedWords)
             glideDecoder.loadFromAssets(this)
         }
@@ -133,9 +144,10 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         }
         normalBar.addView(settingsButton)
 
-        val chipsContainer = LinearLayout(this).apply {
+        chipsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         }
 
@@ -159,6 +171,48 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         }
         suggestionViews.forEach { chipsContainer.addView(it) }
         normalBar.addView(chipsContainer)
+
+        // Start-of-typing quick strip: Emoji + Clipboard (hidden as soon as typing/predictions start)
+        startActionsBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.VISIBLE
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+
+        val stripEmojiBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_emoji)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8f).toInt(), dp(8f).toInt(), dp(8f).toInt(), dp(8f).toInt())
+            setColorFilter(getColor(R.color.text_secondary))
+            contentDescription = "Emojis"
+            background = GradientDrawable().apply {
+                setColor(getColor(R.color.bg_surface))
+                cornerRadius = dp(17f)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(42f).toInt(), dp(34f).toInt()).apply {
+                marginEnd = dp(14f).toInt()
+            }
+            setOnClickListener { onEmojiClicked() }
+        }
+
+        stripClipboardBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_clipboard)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8f).toInt(), dp(8f).toInt(), dp(8f).toInt(), dp(8f).toInt())
+            setColorFilter(getColor(R.color.text_secondary))
+            contentDescription = "Paste from clipboard"
+            background = GradientDrawable().apply {
+                setColor(getColor(R.color.bg_surface))
+                cornerRadius = dp(17f)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(42f).toInt(), dp(34f).toInt())
+            setOnClickListener { pasteFromClipboard() }
+        }
+
+        startActionsBar.addView(stripEmojiBtn)
+        startActionsBar.addView(stripClipboardBtn)
+        normalBar.addView(startActionsBar)
 
         micButton = ImageView(this).apply {
             setImageResource(R.drawable.ic_mic)
@@ -409,12 +463,8 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    private fun voiceLangDisplayName(code: String): String = when (code) {
-        "es" -> "Español"
-        "it" -> "Italiano"
-        "pt" -> "Português"
-        else -> "English"
-    }
+    private fun voiceLangDisplayName(code: String): String =
+        if (code == "ta") "தமிழ்" else "English"
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
@@ -436,13 +486,15 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
             variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
             variation == InputType.TYPE_TEXT_VARIATION_URI
 
-        closeEmojiPicker(switchToAlpha = false)
+        // Always open in Alphabets mode regardless of the state left previously
+        closeEmojiPicker(switchToAlpha = true)
         keyboardView.actionLabel = resolveActionLabel(info)
         lastGlidedText = null
         lastGlidedLength = 0
         lastAutoCorrectedOrig = null
         lastAutoCorrectedInserted = null
         lastUnknownWordInStrip = null
+        clearTapBuffer()
         syncCustomDictionaryIfChanged()
         styleNavBar()
         imeRootView?.let { r ->
@@ -451,6 +503,11 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         }
         updateAutoShift()
         updateSuggestionsForCursor()
+    }
+
+    override fun onWindowHidden() {
+        closeEmojiPicker(switchToAlpha = true)
+        super.onWindowHidden()
     }
 
     private fun syncCustomDictionaryIfChanged() {
@@ -484,7 +541,12 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         if (isVoiceActive) {
             stopVoiceInput()
         }
-        decodeExecutor.execute { predictor.saveIfDirty() }
+        // Reset mode so the next reopen is guaranteed to start on Alphabets
+        closeEmojiPicker(switchToAlpha = true)
+        decodeExecutor.execute {
+            predictor.saveIfDirty()
+            glideDecoder.saveTouchOffsetsIfDirty(touchOffsetsFile)
+        }
         super.onFinishInputView(finishingInput)
     }
 
@@ -499,6 +561,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
     override fun onDestroy() {
         pulseAnimator?.cancel()
         predictor.saveIfDirty()
+        glideDecoder.saveTouchOffsetsIfDirty(touchOffsetsFile)
         asrEngine.shutdown()
         decodeExecutor.shutdown()
         super.onDestroy()
@@ -520,6 +583,38 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
 
     // ---- KeyboardView.Listener ----
 
+    private fun clearTapBuffer() {
+        currentWordTapX.clear()
+        currentWordTapY.clear()
+    }
+
+    private fun popLastTap() {
+        if (currentWordTapX.isNotEmpty()) currentWordTapX.removeAt(currentWordTapX.lastIndex)
+        if (currentWordTapY.isNotEmpty()) currentWordTapY.removeAt(currentWordTapY.lastIndex)
+    }
+
+    override fun onAlphaTap(ch: String, normX: Float, normY: Float) {
+        if (isVoiceActive) stopVoiceInput()
+        val ic = currentInputConnection ?: return
+        lastGlidedText = null
+        lastGlidedLength = 0
+        lastAutoCorrectedOrig = null
+        lastAutoCorrectedInserted = null
+
+        val before = ic.getTextBeforeCursor(8, 0)?.toString().orEmpty()
+        var out = ch
+        if (out.length == 1 && out[0] in 'a'..'z' && shouldAutoCap(before)) {
+            out = out.uppercase()
+        }
+        if (currentWordTapX.size < 24) {
+            currentWordTapX.add(normX)
+            currentWordTapY.add(normY)
+        }
+        ic.commitText(out, 1)
+        updateAutoShift()
+        updateSuggestionsForCursor()
+    }
+
     override fun onKeyChar(ch: String) {
         if (isVoiceActive) stopVoiceInput()
         val ic = currentInputConnection ?: return
@@ -537,8 +632,12 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
             } else {
                 maybeAutoCorrectBeforeDelimiter(ic, out)
             }
+            clearTapBuffer()
         } else if (out.length == 1 && out[0] in 'a'..'z' && shouldAutoCap(before)) {
             out = out.uppercase()
+            clearTapBuffer()
+        } else {
+            clearTapBuffer()
         }
         ic.commitText(out, 1)
         updateAutoShift()
@@ -551,6 +650,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         val selected = ic.getSelectedText(0)
         if (!selected.isNullOrEmpty()) {
             ic.commitText("", 1)
+            clearTapBuffer()
         } else if (lastAutoCorrectedInserted != null && lastAutoCorrectedOrig != null) {
             val ins = lastAutoCorrectedInserted!!
             val orig = lastAutoCorrectedOrig!!
@@ -570,11 +670,13 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
                 }
                 lastAutoCorrectedOrig = null
                 lastAutoCorrectedInserted = null
+                clearTapBuffer()
                 updateAutoShift()
                 updateSuggestionsForCursor()
                 return
             } else {
                 deleteOneCodePoint(ic)
+                popLastTap()
             }
         } else if (lastGlidedLength > 0 && lastGlidedText != null) {
             // Classic pro touch: single Backspace removes entire just-glided word cleanly
@@ -584,8 +686,10 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
             } else {
                 deleteOneCodePoint(ic)
             }
+            clearTapBuffer()
         } else {
             deleteOneCodePoint(ic)
+            popLastTap()
         }
         lastGlidedText = null
         lastGlidedLength = 0
@@ -614,6 +718,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         lastGlidedLength = 0
         lastAutoCorrectedOrig = null
         lastAutoCorrectedInserted = null
+        clearTapBuffer()
         val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
         if (before.isEmpty()) return
         var i = before.length
@@ -639,20 +744,32 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
                 lastSpaceTime = 0L
                 lastAutoCorrectedOrig = null
                 lastAutoCorrectedInserted = null
+                clearTapBuffer()
                 updateAutoShift()
                 updateSuggestionsForCursor()
                 return
             }
         }
         val typedWord = getCurrentWordPrefix()
+        val tapXSnap = if (currentWordTapX.size == typedWord.length) currentWordTapX.toFloatArray() else null
+        val tapYSnap = if (currentWordTapY.size == typedWord.length) currentWordTapY.toFloatArray() else null
         val correctedWord = maybeAutoCorrectBeforeDelimiter(ic, " ")
         val finalWord = correctedWord ?: typedWord
         if (!isPasswordField && !isEmailOrUriField && finalWord.isNotEmpty()) {
             val prev = getPreviousCompletedWord(ic, skipTrailingWordLen = finalWord.length)
             decodeExecutor.execute {
                 predictor.learn(prev, finalWord)
+                // Adapt personalized Gaussian touch offsets only on clean, confirmed taps
+                if (correctedWord == null && tapXSnap != null && tapYSnap != null &&
+                    glideDecoder.isKnownWord(finalWord)
+                ) {
+                    for (k in finalWord.indices) {
+                        glideDecoder.recordConfirmedTap(finalWord[k], tapXSnap[k], tapYSnap[k])
+                    }
+                }
             }
         }
+        clearTapBuffer()
         ic.commitText(" ", 1)
         if (correctedWord == null) {
             lastAutoCorrectedOrig = null
@@ -676,7 +793,16 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         val isSentenceStart = beforeWord.trimEnd().let {
             it.isEmpty() || it.endsWith(".") || it.endsWith("!") || it.endsWith("?") || beforeWord.endsWith("\n")
         }
-        val fixed = glideDecoder.autoCorrect(word, isStartOfSentence = isSentenceStart) ?: return null
+        val prevWord = if (!isSentenceStart) getPreviousCompletedWord(ic, skipTrailingWordLen = word.length) else null
+        val tapX = if (currentWordTapX.size == word.length) currentWordTapX.toFloatArray() else null
+        val tapY = if (currentWordTapY.size == word.length) currentWordTapY.toFloatArray() else null
+        val fixed = glideDecoder.autoCorrect(
+            word = word,
+            isStartOfSentence = isSentenceStart,
+            tapX = tapX,
+            tapY = tapY,
+            contextScorer = if (prevWord != null) { cand -> predictor.contextBonus(prevWord, cand) } else null
+        ) ?: return null
         if (fixed == word) return null
         ic.deleteSurroundingText(word.length, 0)
         ic.commitText(fixed, 1)
@@ -690,6 +816,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         lastGlidedText = null
         lastGlidedLength = 0
+        clearTapBuffer()
         val info = currentInputEditorInfo
         val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
         val noEnterAction = ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
@@ -708,6 +835,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         val after = ic.getTextAfterCursor(200, 0)?.toString().orEmpty()
         val key = if (delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
         if ((delta < 0 && before.isNotEmpty()) || (delta > 0 && after.isNotEmpty())) {
+            clearTapBuffer()
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
         }
@@ -715,13 +843,22 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
 
     override fun onGlideStart() {
         if (isVoiceActive) stopVoiceInput()
+        clearTapBuffer()
     }
 
-    override fun onGlideFinished(points: FloatArray, width: Float, height: Float) {
+    override fun onGlideFinished(points: FloatArray, times: LongArray, width: Float, height: Float) {
         if (isVoiceActive || isPasswordField) return
+        val prevWord = currentInputConnection?.let { getPreviousCompletedWord(it, skipTrailingWordLen = 0) }
         decodeExecutor.execute {
             if (!glideDecoder.isLoaded) glideDecoder.loadFromAssets(this)
-            val candidates = glideDecoder.decodeGlide(points, width, height, 3)
+            val candidates = glideDecoder.decodeGlide(
+                rawPoints = points,
+                width = width,
+                height = height,
+                limit = 3,
+                rawTimes = times,
+                contextScorer = if (prevWord != null) { cand -> predictor.contextBonus(prevWord, cand) } else null
+            )
             if (candidates.isEmpty()) return@execute
 
             keyboardView.post {
@@ -758,9 +895,19 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         // Handled visually inside KeyboardView
     }
 
+    override fun onSwitchVoiceLang() {
+        val next = if (prefs.voiceLang == "ta") "en" else "ta"
+        prefs.voiceLang = next
+        keyboardView.spaceLabel = voiceLangDisplayName(next)
+    }
+
     override fun onEmojiClicked() {
         if (isVoiceActive) stopVoiceInput()
-        val targetH = keyboardView.height.takeIf { it > 0 } ?: dp(230f).toInt()
+        if (emojiPickerView?.visibility == View.VISIBLE) {
+            closeEmojiPicker(switchToAlpha = true)
+            return
+        }
+        val targetH = keyboardView.height.takeIf { it > 0 } ?: dp(248f).toInt()
         var picker = emojiPickerView
         if (picker == null) {
             picker = EmojiPickerView(this, object : EmojiPickerView.Listener {
@@ -771,6 +918,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
                     lastGlidedLength = 0
                     lastAutoCorrectedOrig = null
                     lastAutoCorrectedInserted = null
+                    clearTapBuffer()
                 }
 
                 override fun onBackspace() {
@@ -799,6 +947,33 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
             keyboardView.visibility = View.VISIBLE
             if (switchToAlpha) keyboardView.switchToAlpha()
         }
+    }
+
+    private fun clipboardHasText(): Boolean {
+        val cm = getSystemService(ClipboardManager::class.java) ?: return false
+        if (!cm.hasPrimaryClip()) return false
+        // Checking primaryClipDescription avoids Android 12+ "pasted from clipboard" system toast
+        val desc = cm.primaryClipDescription ?: return false
+        return desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) ||
+            desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
+    }
+
+    private fun pasteFromClipboard() {
+        if (isVoiceActive) stopVoiceInput()
+        val cm = getSystemService(ClipboardManager::class.java) ?: return
+        val clip = cm.primaryClip ?: return
+        if (clip.itemCount <= 0) return
+        val text = clip.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (text.isEmpty()) return
+        val ic = currentInputConnection ?: return
+        ic.commitText(text, 1)
+        lastGlidedText = null
+        lastGlidedLength = 0
+        lastAutoCorrectedOrig = null
+        lastAutoCorrectedInserted = null
+        clearTapBuffer()
+        updateAutoShift()
+        updateSuggestionsForCursor()
     }
 
     override fun onAlphaLayoutReady(centers: Map<Char, PointF>, width: Float, height: Float) {
@@ -831,6 +1006,8 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         } else {
             getPreviousCompletedWord(ic, skipTrailingWordLen = 0)
         }
+        val tapXSnap = if (currentWordTapX.size == prefix.length) currentWordTapX.toFloatArray() else null
+        val tapYSnap = if (currentWordTapY.size == prefix.length) currentWordTapY.toFloatArray() else null
         val committedWord: String
         if (prefix.isNotEmpty()) {
             // If user tapped their exact unknown word (e.g. "Manni"), save it to Custom Dictionary!
@@ -852,6 +1029,15 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
                         glideDecoder.setCustomWords(customDict.getAll())
                     }
                 }
+            } else if (!isPasswordField && !isEmailOrUriField &&
+                tapXSnap != null && tapYSnap != null && committedWord.length == tapXSnap.size
+            ) {
+                // Learn user's real thumb skew from corrected/picked words of matching length
+                decodeExecutor.execute {
+                    for (k in committedWord.indices) {
+                        glideDecoder.recordConfirmedTap(committedWord[k], tapXSnap[k], tapYSnap[k])
+                    }
+                }
             }
         } else {
             committedWord = chosen
@@ -864,6 +1050,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
             }
         }
 
+        clearTapBuffer()
         lastGlidedText = null
         lastGlidedLength = 0
         lastUnknownWordInStrip = null
@@ -905,6 +1092,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         val prefix = getCurrentWordPrefix()
         if (prefix.isEmpty()) {
+            clearTapBuffer()
             lastUnknownWordInStrip = null
             val prevWord = getPreviousCompletedWord(ic, skipTrailingWordLen = 0)
             if (prevWord != null) {
@@ -921,9 +1109,19 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
             }
             return
         }
+        val prevWord = getPreviousCompletedWord(ic, skipTrailingWordLen = prefix.length)
+        val tapX = if (currentWordTapX.size == prefix.length) currentWordTapX.toFloatArray() else null
+        val tapY = if (currentWordTapY.size == prefix.length) currentWordTapY.toFloatArray() else null
         decodeExecutor.execute {
             if (!glideDecoder.isLoaded) glideDecoder.loadFromAssets(this)
-            val (list, isUnknownFirst) = glideDecoder.suggestForTyping(prefix, prefs.spellCheckEnabled, 3)
+            val (list, isUnknownFirst) = glideDecoder.suggestForTyping(
+                prefix = prefix,
+                spellCheck = prefs.spellCheckEnabled,
+                limit = 3,
+                tapX = tapX,
+                tapY = tapY,
+                contextScorer = if (prevWord != null) { cand -> predictor.contextBonus(prevWord, cand) } else null
+            )
             keyboardView.post {
                 if (getCurrentWordPrefix() == prefix && lastGlidedText == null) {
                     lastUnknownWordInStrip = if (isUnknownFirst) list.firstOrNull() else null
@@ -935,6 +1133,8 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
 
     private fun showSuggestions(items: List<String>, highlightFirst: Boolean = true) {
         if (!::suggestionViews.isInitialized) return
+        if (::startActionsBar.isInitialized) startActionsBar.visibility = View.GONE
+        if (::chipsContainer.isInitialized) chipsContainer.visibility = View.VISIBLE
         for (i in suggestionViews.indices) {
             suggestionViews[i].text = items.getOrElse(i) { "" }
             suggestionViews[i].setTextColor(
@@ -945,15 +1145,27 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
 
     private fun clearSuggestions() {
         if (!::suggestionViews.isInitialized) return
+        if (::startActionsBar.isInitialized) startActionsBar.visibility = View.GONE
+        if (::chipsContainer.isInitialized) chipsContainer.visibility = View.VISIBLE
         suggestionViews.forEach { it.text = "" }
     }
 
     private fun updateDefaultHint() {
-        if (!::suggestionViews.isInitialized) return
-        suggestionViews[0].text = ""
-        suggestionViews[1].text = "Glide or tap mic"
-        suggestionViews[1].setTextColor(getColor(R.color.text_secondary))
-        suggestionViews[2].text = ""
+        if (!::startActionsBar.isInitialized || !::chipsContainer.isInitialized) return
+        if (isPasswordField || isVoiceActive) {
+            clearSuggestions()
+            return
+        }
+        // Show Emoji + Clipboard quick icons right at the start of typing
+        chipsContainer.visibility = View.GONE
+        startActionsBar.visibility = View.VISIBLE
+        if (::stripClipboardBtn.isInitialized) {
+            val hasText = clipboardHasText()
+            stripClipboardBtn.setColorFilter(
+                getColor(if (hasText) R.color.accent else R.color.text_secondary)
+            )
+            stripClipboardBtn.alpha = if (hasText) 1.0f else 0.72f
+        }
     }
 
     private fun shouldAutoCap(before: String): Boolean {
@@ -1069,7 +1281,7 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
                     voiceBar.visibility = View.GONE
                     normalBar.visibility = View.VISIBLE
                     updateAutoShift()
-                    updateDefaultHint()
+                    updateSuggestionsForCursor()
                 }
             }
         )

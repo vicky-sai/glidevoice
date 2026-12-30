@@ -40,15 +40,17 @@ class KeyboardView @JvmOverloads constructor(
 
     interface Listener {
         fun onKeyChar(ch: String)
+        fun onAlphaTap(ch: String, normX: Float, normY: Float)
         fun onBackspace()
         fun onDeleteWord()
         fun onSpace()
         fun onEnter()
         fun onMoveCursor(delta: Int)
         fun onGlideStart()
-        fun onGlideFinished(points: FloatArray, width: Float, height: Float)
+        fun onGlideFinished(points: FloatArray, times: LongArray, width: Float, height: Float)
         fun onShiftChanged(state: ShiftState)
         fun onEmojiClicked()
+        fun onSwitchVoiceLang()
         fun onAlphaLayoutReady(centers: Map<Char, PointF>, width: Float, height: Float)
     }
 
@@ -215,20 +217,29 @@ class KeyboardView @JvmOverloads constructor(
     private var popupSelectedIdx = 0
     private var popupAnchor = RectF()
 
-    // Glide trail buffer
+    // Glide trail buffer (+ timestamps for kinematic velocity/dwell scoring)
     private val trailPts = ArrayList<Float>(128)
+    private val trailTimes = ArrayList<Long>(64)
     private val fadePts = ArrayList<Float>(128)
     private var fadeStartMs = 0L
     private val trailPath = Path()
 
     private val longPressRunnable = Runnable {
         val k = downKey ?: return@Runnable
-        if (!isGliding && !isScrubbingSpace && k.longPressItems != null && k.longPressItems.isNotEmpty()) {
-            popupOptions = k.longPressItems
-            popupSelectedIdx = 0
-            popupAnchor.set(k.drawRect)
-            hapticTick(strong = true)
-            invalidate()
+        if (!isGliding && !isScrubbingSpace) {
+            if (k.code == CODE_SPACE && mode == Mode.ALPHA) {
+                hapticTick(strong = true)
+                listener?.onSwitchVoiceLang()
+                downKey = null
+                activeKey = null
+                invalidate()
+            } else if (k.longPressItems != null && k.longPressItems.isNotEmpty()) {
+                popupOptions = k.longPressItems
+                popupSelectedIdx = 0
+                popupAnchor.set(k.drawRect)
+                hapticTick(strong = true)
+                invalidate()
+            }
         }
     }
 
@@ -582,32 +593,44 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     private fun drawSmoothTrail(canvas: Canvas, pts: List<Float>, alphaFactor: Float) {
+        val count = pts.size / 2
+        if (count < 2) return
         trailPath.reset()
         trailPath.moveTo(pts[0], pts[1])
-        var i = 2
-        while (i + 3 < pts.size) {
-            val x1 = pts[i]
-            val y1 = pts[i + 1]
-            val x2 = pts[i + 2]
-            val y2 = pts[i + 3]
-            trailPath.quadTo(x1, y1, (x1 + x2) * 0.5f, (y1 + y2) * 0.5f)
-            i += 2
+        if (count == 2) {
+            trailPath.lineTo(pts[2], pts[3])
+        } else {
+            // Smooth Catmull-Rom spline converted to cubic Bézier segments
+            for (i in 0 until count - 1) {
+                val p0x = pts[max(0, i - 1) * 2]
+                val p0y = pts[max(0, i - 1) * 2 + 1]
+                val p1x = pts[i * 2]
+                val p1y = pts[i * 2 + 1]
+                val p2x = pts[(i + 1) * 2]
+                val p2y = pts[(i + 1) * 2 + 1]
+                val p3x = pts[min(count - 1, i + 2) * 2]
+                val p3y = pts[min(count - 1, i + 2) * 2 + 1]
+                val c1x = p1x + (p2x - p0x) / 6f
+                val c1y = p1y + (p2y - p0y) / 6f
+                val c2x = p2x - (p3x - p1x) / 6f
+                val c2y = p2y - (p3y - p1y) / 6f
+                trailPath.cubicTo(c1x, c1y, c2x, c2y, p2x, p2y)
+            }
         }
-        trailPath.lineTo(pts[pts.size - 2], pts[pts.size - 1])
 
         // Soft outer glow
         trailGlowPaint.strokeWidth = dp(12f)
-        trailGlowPaint.alpha = (70 * alphaFactor).toInt().coerceIn(0, 255)
+        trailGlowPaint.alpha = (66 * alphaFactor).toInt().coerceIn(0, 255)
         canvas.drawPath(trailPath, trailGlowPaint)
 
         // Vivid mid ribbon
         trailGlowPaint.strokeWidth = dp(5.5f)
-        trailGlowPaint.alpha = (210 * alphaFactor).toInt().coerceIn(0, 255)
+        trailGlowPaint.alpha = (212 * alphaFactor).toInt().coerceIn(0, 255)
         canvas.drawPath(trailPath, trailGlowPaint)
 
         // Crisp core highlight
         trailCorePaint.strokeWidth = dp(2.2f)
-        trailCorePaint.alpha = (180 * alphaFactor).toInt().coerceIn(0, 255)
+        trailCorePaint.alpha = (185 * alphaFactor).toInt().coerceIn(0, 255)
         canvas.drawPath(trailPath, trailCorePaint)
     }
 
@@ -743,6 +766,7 @@ class KeyboardView @JvmOverloads constructor(
                 isSwipingBackspace = false
                 fadePts.clear()
                 trailPts.clear()
+                trailTimes.clear()
 
                 val k = findKey(x, y)
                 downKey = k
@@ -763,7 +787,10 @@ class KeyboardView @JvmOverloads constructor(
                     } else if (k.code == CODE_CHAR && mode == Mode.ALPHA && k.label.length == 1 && k.label[0] in 'a'..'z') {
                         trailPts.add(x)
                         trailPts.add(y)
+                        trailTimes.add(event.eventTime)
                         handler.postDelayed(longPressRunnable, LONG_PRESS_MS)
+                    } else if (k.code == CODE_SPACE && mode == Mode.ALPHA) {
+                        handler.postDelayed(longPressRunnable, 480L)
                     } else if (k.longPressItems != null) {
                         handler.postDelayed(longPressRunnable, LONG_PRESS_MS)
                     }
@@ -795,6 +822,7 @@ class KeyboardView @JvmOverloads constructor(
                     lastScrubX = x
                     if (!isScrubbingSpace && abs(x - downX) > dp(16f)) {
                         isScrubbingSpace = true
+                        handler.removeCallbacks(longPressRunnable)
                     }
                     if (isScrubbingSpace) {
                         spaceScrubAccum += dx
@@ -849,6 +877,7 @@ class KeyboardView @JvmOverloads constructor(
                         if (hypot((x - lastX).toDouble(), (y - lastY).toDouble()) >= dp(3f)) {
                             trailPts.add(x)
                             trailPts.add(y)
+                            trailTimes.add(event.eventTime)
                         }
                         invalidate()
                         return true
@@ -896,14 +925,16 @@ class KeyboardView @JvmOverloads constructor(
                         pts[i + 1] = trailPts[i + 1] - alphaAreaTop
                         i += 2
                     }
+                    val times = trailTimes.toLongArray()
                     fadePts.clear()
                     fadePts.addAll(trailPts)
                     fadeStartMs = System.currentTimeMillis()
                     trailPts.clear()
+                    trailTimes.clear()
                     isGliding = false
                     activeKey = null
                     downKey = null
-                    listener?.onGlideFinished(pts, width.toFloat(), alphaAreaHeight)
+                    listener?.onGlideFinished(pts, times, width.toFloat(), alphaAreaHeight)
                     invalidate()
                     return true
                 }
@@ -914,6 +945,7 @@ class KeyboardView @JvmOverloads constructor(
                 isScrubbingSpace = false
                 isSwipingBackspace = false
                 trailPts.clear()
+                trailTimes.clear()
 
                 if (k != null && k.code != CODE_BACKSPACE) {
                     handleKeyTap(k)
@@ -932,6 +964,7 @@ class KeyboardView @JvmOverloads constructor(
                 activeKey = null
                 downKey = null
                 trailPts.clear()
+                trailTimes.clear()
                 invalidate()
                 return true
             }
@@ -972,14 +1005,19 @@ class KeyboardView @JvmOverloads constructor(
             CODE_SPACE -> listener?.onSpace()
             CODE_ENTER -> listener?.onEnter()
             CODE_CHAR -> {
-                val out = if (mode == Mode.ALPHA && shiftState != ShiftState.OFF &&
-                    k.label.length == 1 && k.label[0] in 'a'..'z'
-                ) {
+                val isAlphaLetter = mode == Mode.ALPHA && k.label.length == 1 && k.label[0] in 'a'..'z'
+                val out = if (isAlphaLetter && shiftState != ShiftState.OFF) {
                     k.label.uppercase()
                 } else {
                     k.label
                 }
-                listener?.onKeyChar(out)
+                if (isAlphaLetter && width > 0 && alphaAreaHeight > 0f) {
+                    val nx = (downX / width).coerceIn(0f, 1f)
+                    val ny = ((downY - alphaAreaTop) / alphaAreaHeight).coerceIn(0f, 1f)
+                    listener?.onAlphaTap(out, nx, ny)
+                } else {
+                    listener?.onKeyChar(out)
+                }
                 if (mode == Mode.ALPHA && shiftState == ShiftState.ON) {
                     shiftState = ShiftState.OFF
                     listener?.onShiftChanged(shiftState)
@@ -989,9 +1027,21 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     fun switchToAlpha() {
-        mode = Mode.ALPHA
-        buildRows()
-        layoutKeys(width, height)
+        handler.removeCallbacks(longPressRunnable)
+        handler.removeCallbacks(repeatBackspaceRunnable)
+        popupOptions = null
+        activeKey = null
+        downKey = null
+        isGliding = false
+        isScrubbingSpace = false
+        isSwipingBackspace = false
+        trailPts.clear()
+        trailTimes.clear()
+        if (mode != Mode.ALPHA) {
+            mode = Mode.ALPHA
+            buildRows()
+            layoutKeys(width, height)
+        }
         invalidate()
     }
 

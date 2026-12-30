@@ -111,6 +111,37 @@ class NextWordPredictor(private val context: Context) {
         return out
     }
 
+    /**
+     * Lightweight language-model context probability bonus [0f..1f] for fusing
+     * bigram expectations with 2D Gaussian tap clouds and kinematic glide decoding.
+     */
+    @Synchronized
+    fun contextBonus(prevWord: String?, candidate: String): Float {
+        val prev = prevWord?.trim()?.lowercase().orEmpty()
+        if (prev.isEmpty() || candidate.isEmpty()) return 0f
+        val candLower = candidate.lowercase()
+
+        var bonus = 0f
+        userBigrams[prev]?.entries?.forEach { (w, count) ->
+            if (w.equals(candLower, ignoreCase = true)) {
+                bonus = maxOf(bonus, (0.55f + 0.12f * count).coerceAtMost(1.0f))
+            }
+        }
+        val builtIn = BUILT_IN[prev]
+        if (builtIn != null) {
+            val idx = builtIn.indexOfFirst { it.equals(candLower, ignoreCase = true) }
+            if (idx >= 0) {
+                val bi = when (idx) {
+                    0 -> 0.50f
+                    1 -> 0.36f
+                    else -> 0.25f
+                }
+                bonus = maxOf(bonus, bi)
+            }
+        }
+        return bonus
+    }
+
     companion object {
         private const val MAX_PAIRS = 1500
 
