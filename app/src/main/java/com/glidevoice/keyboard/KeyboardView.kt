@@ -267,39 +267,47 @@ class KeyboardView @JvmOverloads constructor(
                 }
                 val topDigits = arrayOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
                 val row0 = "qwertyuiop".mapIndexed { i, c ->
+                    val lp = when (c) {
+                        'e' -> arrayOf("3", "é", "è", "ê", "ë", "ē")
+                        'y' -> arrayOf("6", "ÿ", "ý")
+                        'u' -> arrayOf("7", "ù", "û", "ü", "ú", "ū")
+                        'i' -> arrayOf("8", "î", "ï", "í", "ì", "ī")
+                        'o' -> arrayOf("9", "ô", "œ", "ö", "ò", "ó", "õ")
+                        else -> arrayOf(topDigits[i])
+                    }
                     Key(
                         label = c.toString(),
                         code = CODE_CHAR,
                         weight = 1f,
                         hint = if (numberRowEnabled) null else topDigits[i],
-                        longPressItems = arrayOf(topDigits[i])
+                        longPressItems = lp
                     )
                 }
                 val row1 = "asdfghjkl".map { c ->
-                    val lp = when (c) {
-                        'a' -> arrayOf("@")
-                        's' -> arrayOf("#")
-                        'd' -> arrayOf("$")
-                        'f' -> arrayOf("_")
-                        'g' -> arrayOf("&")
-                        'h' -> arrayOf("-")
-                        'j' -> arrayOf("+")
-                        'k' -> arrayOf("(")
-                        'l' -> arrayOf(")")
-                        else -> null
+                    val (hint, lp) = when (c) {
+                        'a' -> "@" to arrayOf("à", "â", "æ", "á", "ä", "ã", "@")
+                        's' -> "#" to arrayOf("ß", "ś", "š", "#")
+                        'd' -> "$" to arrayOf("$")
+                        'f' -> "_" to arrayOf("_")
+                        'g' -> "&" to arrayOf("&")
+                        'h' -> "-" to arrayOf("-")
+                        'j' -> "+" to arrayOf("+")
+                        'k' -> "(" to arrayOf("(")
+                        'l' -> ")" to arrayOf("ł", ")")
+                        else -> null to null
                     }
-                    Key(c.toString(), CODE_CHAR, 1f, hint = lp?.firstOrNull(), longPressItems = lp)
+                    Key(c.toString(), CODE_CHAR, 1f, hint = hint, longPressItems = lp)
                 }
                 val row2 = ArrayList<Key>(9).apply {
                     add(Key("⇧", CODE_SHIFT, 1.5f, isFn = true))
                     "zxcvbnm".forEach { c ->
                         val lp = when (c) {
-                            'z' -> arrayOf("*")
+                            'z' -> arrayOf("ž", "ź", "*")
                             'x' -> arrayOf("\"")
-                            'c' -> arrayOf("'")
+                            'c' -> arrayOf("ç", "ć", "č", "'")
                             'v' -> arrayOf(":")
                             'b' -> arrayOf(";")
-                            'n' -> arrayOf("!")
+                            'n' -> arrayOf("ñ", "ń", "!")
                             'm' -> arrayOf("?")
                             else -> null
                         }
@@ -604,8 +612,21 @@ class KeyboardView @JvmOverloads constructor(
         canvas.drawText(txt, box.centerX(), box.centerY() - (fm.ascent + fm.descent) * 0.5f, labelPaint)
     }
 
+    private fun popupItemWidth(count: Int): Float {
+        if (count <= 0) return dp(38f)
+        val maxTotal = (width - dp(12f)).coerceAtLeast(dp(120f))
+        return min(dp(38f), maxTotal / count)
+    }
+
+    private fun popupDisplayItem(raw: String): String {
+        if (mode == Mode.ALPHA && shiftState != ShiftState.OFF && raw.length == 1 && raw != "ß" && raw[0].isLetter()) {
+            return raw.uppercase()
+        }
+        return raw
+    }
+
     private fun drawLongPressPopup(canvas: Canvas, opts: Array<String>) {
-        val itemW = dp(38f)
+        val itemW = popupItemWidth(opts.size)
         val itemH = dp(44f)
         val totalW = itemW * opts.size
         val startX = (popupAnchor.centerX() - totalW * 0.5f).coerceIn(dp(4f), width - totalW - dp(4f))
@@ -626,7 +647,8 @@ class KeyboardView @JvmOverloads constructor(
             }
             labelPaint.textSize = sp(19f)
             val fm = labelPaint.fontMetrics
-            canvas.drawText(opts[i], cell.centerX(), cell.centerY() - (fm.ascent + fm.descent) * 0.5f, labelPaint)
+            val disp = popupDisplayItem(opts[i])
+            canvas.drawText(disp, cell.centerX(), cell.centerY() - (fm.ascent + fm.descent) * 0.5f, labelPaint)
         }
     }
 
@@ -731,7 +753,7 @@ class KeyboardView @JvmOverloads constructor(
                 // Handle active long-press popup selection
                 val opts = popupOptions
                 if (opts != null) {
-                    val itemW = dp(38f)
+                    val itemW = popupItemWidth(opts.size)
                     val totalW = itemW * opts.size
                     val startX = (popupAnchor.centerX() - totalW * 0.5f).coerceIn(dp(4f), width - totalW - dp(4f))
                     val idx = ((x - startX) / itemW).toInt().coerceIn(0, opts.size - 1)
@@ -828,12 +850,17 @@ class KeyboardView @JvmOverloads constructor(
 
                 val opts = popupOptions
                 if (opts != null) {
-                    val chosen = opts[popupSelectedIdx.coerceIn(0, opts.lastIndex)]
+                    val chosenRaw = opts[popupSelectedIdx.coerceIn(0, opts.lastIndex)]
+                    val chosen = popupDisplayItem(chosenRaw)
                     popupOptions = null
                     activeKey = null
                     downKey = null
                     hapticTick()
                     listener?.onKeyChar(chosen)
+                    if (mode == Mode.ALPHA && shiftState == ShiftState.ON && chosen.length == 1 && chosen[0].isLetter()) {
+                        shiftState = ShiftState.OFF
+                        listener?.onShiftChanged(shiftState)
+                    }
                     invalidate()
                     return true
                 }

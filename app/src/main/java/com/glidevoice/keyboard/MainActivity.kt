@@ -228,76 +228,29 @@ class MainActivity : Activity() {
         }
         col.addView(settingsCard)
 
-        // Custom Dictionary Card
+        // Saved Words Card (only visible once words are saved from the keyboard suggestion bar)
         val dictCard = makeCard().apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(16f).toInt()
         }
-        dictCard.addView(makeSectionTitle("Custom Dictionary"))
+        dictCard.addView(makeSectionTitle("Saved Words"))
         dictCountLabel = TextView(this).apply {
             textSize = 12.5f
             setTextColor(getColor(R.color.text_secondary))
             setPadding(0, 0, 0, dp(10f).toInt())
         }
         dictCard.addView(dictCountLabel)
-
-        val addRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(12f).toInt())
-        }
-        val wordInput = EditText(this).apply {
-            hint = "Add word (e.g. Manni, Anna)"
-            isSingleLine = true
-            textSize = 14.5f
-            setTextColor(getColor(R.color.text_primary))
-            setHintTextColor(getColor(R.color.text_secondary))
-            background = GradientDrawable().apply {
-                setColor(getColor(R.color.bg_surface))
-                cornerRadius = dp(10f)
-            }
-            val hp = dp(12f).toInt()
-            val vp = dp(9f).toInt()
-            setPadding(hp, vp, hp, vp)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8f).toInt()
-            }
-        }
-        val addBtn = Button(this).apply {
-            text = "Add"
-            isAllCaps = false
-            textSize = 13.5f
-            setTextColor(0xFF0B1117.toInt())
-            background = GradientDrawable().apply {
-                setColor(getColor(R.color.accent))
-                cornerRadius = dp(10f)
-            }
-            setPadding(dp(16f).toInt(), dp(9f).toInt(), dp(16f).toInt(), dp(9f).toInt())
-            minHeight = 0
-            minimumHeight = 0
-            setOnClickListener {
-                val raw = wordInput.text?.toString().orEmpty()
-                if (raw.isNotBlank()) {
-                    customDict.add(raw, prefs)
-                    wordInput.text?.clear()
-                    refreshCustomDictChips()
-                }
-            }
-        }
-        addRow.addView(wordInput)
-        addRow.addView(addBtn)
-        dictCard.addView(addRow)
-
         dictChipsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         dictCard.addView(dictChipsContainer)
+        this.dictCardRef = dictCard
         col.addView(dictCard)
 
         refreshCustomDictChips()
 
         // Footer
         col.addView(TextView(this).apply {
-            text = "v1.3.0 • 100% Offline • No Internet Permission • TinyASR"
+            text = "v1.3.1 • 100% Offline • No Internet Permission • TinyASR"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(getColor(R.color.text_secondary))
@@ -308,15 +261,18 @@ class MainActivity : Activity() {
         return scroll
     }
 
+    private var dictCardRef: View? = null
+
     private fun refreshCustomDictChips() {
         if (!::dictChipsContainer.isInitialized || !::dictCountLabel.isInitialized) return
         val words = customDict.load()
         dictChipsContainer.removeAllViews()
         if (words.isEmpty()) {
-            dictCountLabel.text = "Add names or local words so auto-correct leaves them alone (you can also tap them in the suggestion bar to save)."
+            dictCardRef?.visibility = View.GONE
             return
         }
-        dictCountLabel.text = "${words.size} saved ${if (words.size == 1) "word" else "words"} — never auto-corrected & ready for glide typing"
+        dictCardRef?.visibility = View.VISIBLE
+        dictCountLabel.text = "${words.size} saved from keyboard bar — tap × to remove"
 
         // Simple wrapping rows of chips (3 chips per row max, zero extra dependencies)
         var row: LinearLayout? = null
