@@ -226,21 +226,113 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
             heightScale = prefs.heightScale
         }
 
+        val navSpacer = View(this).apply {
+            setBackgroundColor(getColor(R.color.kb_bg))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0
+            )
+        }
+        this.navSpacerView = navSpacer
+
         root.addView(stripContainer)
         root.addView(divider)
         root.addView(keyboardView)
+        root.addView(navSpacer)
 
-        // Respect Android 15/16/17 gesture navigation bar height natively
+        // Guarantee clearance above both 3-button navigation bars and gesture pills (Android 15–17 + OEM skins)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             root.setOnApplyWindowInsetsListener { v, insets ->
-                val navBottom = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
-                v.setPadding(0, 0, 0, navBottom)
+                val nav = insets.getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.navigationBars()
+                ).bottom
+                val tap = insets.getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.tappableElement()
+                ).bottom
+                val bottom = maxOf(nav, tap)
+                if (bottom > 0) {
+                    setNavSpacerHeight(bottom)
+                } else {
+                    v.post { applyFallbackNavClearance(v) }
+                }
                 insets
             }
+            root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    v.requestApplyInsets()
+                    v.post { applyFallbackNavClearance(v) }
+                }
+                override fun onViewDetachedFromWindow(v: View) {}
+            })
         }
 
+        this.imeRootView = root
         updateDefaultHint()
         return root
+    }
+
+    private var imeRootView: View? = null
+    private var navSpacerView: View? = null
+
+    private fun setNavSpacerHeight(px: Int) {
+        val spacer = navSpacerView ?: return
+        val lp = spacer.layoutParams ?: return
+        if (lp.height != px) {
+            lp.height = px
+            spacer.layoutParams = lp
+        }
+    }
+
+    private fun applyFallbackNavClearance(root: View) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val spacer = navSpacerView ?: return
+        val wi = root.rootWindowInsets
+        if (wi != null) {
+            val nav = wi.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.navigationBars()).bottom
+            val tap = wi.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.tappableElement()).bottom
+            val exact = maxOf(nav, tap)
+            if (exact > 0) {
+                setNavSpacerHeight(exact)
+                return
+            }
+        }
+        // Fallback only if OEM skin reported 0 inset while IME still covers the bottom screen edge
+        if (spacer.height > 0 || root.height == 0) return
+        val loc = IntArray(2)
+        root.getLocationOnScreen(loc)
+        val wm = getSystemService(android.view.WindowManager::class.java) ?: return
+        val screenH = wm.currentWindowMetrics.bounds.height()
+        if (loc[1] + root.height >= screenH - dp(2f).toInt()) {
+            val resId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            if (resId > 0) {
+                val h = resources.getDimensionPixelSize(resId)
+                if (h > 0) setNavSpacerHeight(h)
+            }
+        }
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        styleNavBar()
+        imeRootView?.let { r ->
+            r.requestApplyInsets()
+            r.post { applyFallbackNavClearance(r) }
+        }
+    }
+
+    private fun styleNavBar() {
+        val w = window?.window ?: return
+        val bg = getColor(R.color.kb_bg)
+        @Suppress("DEPRECATION")
+        w.navigationBarColor = bg
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            w.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val isLightBg = (android.graphics.Color.luminance(bg) > 0.5f)
+            val mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            w.insetsController?.setSystemBarsAppearance(if (isLightBg) mask else 0, mask)
+        }
     }
 
     private fun voiceLangDisplayName(code: String): String = when (code) {
@@ -270,6 +362,11 @@ class GlideVoiceIME : InputMethodService(), KeyboardView.Listener {
         keyboardView.actionLabel = resolveActionLabel(info)
         lastGlidedText = null
         lastGlidedLength = 0
+        styleNavBar()
+        imeRootView?.let { r ->
+            r.requestApplyInsets()
+            r.post { applyFallbackNavClearance(r) }
+        }
         updateAutoShift()
         updateSuggestionsForCursor()
     }

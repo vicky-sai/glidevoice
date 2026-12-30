@@ -222,7 +222,7 @@ class MainActivity : Activity() {
 
         // Footer
         col.addView(TextView(this).apply {
-            text = "v1.1.0 • 100% Offline • No Internet Permission • TinyASR"
+            text = "v1.1.1 • 100% Offline • No Internet Permission • TinyASR"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(getColor(R.color.text_secondary))
