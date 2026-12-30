@@ -3,7 +3,11 @@ name: Build Android APK
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -16,10 +20,15 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
 
-      - name: Install Android NDK 28
-        run: yes | sdkmanager "ndk;28.2.13676358" "platforms;android-35" "build-tools;35.0.0"
+      - name: Install Android SDK 35 and NDK 28
+        run: |
+          SDK_BIN="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)"
+          yes | "$SDK_BIN" --licenses > /dev/null || true
+          "$SDK_BIN" "ndk;28.2.13676358" "platforms;android-35" "build-tools;35.0.0"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -42,10 +51,27 @@ jobs:
           ./native/build_native.sh
 
       - name: Build Release APK
-        run: gradle assembleRelease --no-daemon
+        run: |
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk GlideVoice-1.0.0-arm64.apk
+          ls -lh GlideVoice-1.0.0-arm64.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GlideVoice-arm64-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          name: GlideVoice-1.0.0-arm64
+          path: GlideVoice-1.0.0-arm64.apk
+
+      - name: Publish GitHub Release with direct APK download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" GlideVoice-1.0.0-arm64.apk --clobber
+          else
+            gh release create "$TAG" GlideVoice-1.0.0-arm64.apk \
+              --title "GlideVoice v1.0.0 (arm64-v8a)" \
+              --notes "Ultra-lightweight 100% offline Android keyboard with glide typing (25k English dictionary) and Telegram TinyASR on-device speech recognition (en/es/it/pt + Silero VAD). Only RECORD_AUDIO and VIBRATE permissions (no INTERNET). 16 KB page-aligned for Android 15/16." \
+              --latest
+          fi
